@@ -22,3 +22,8 @@ Thumbs.db
 
 # ログ
 *.log
+
+# TLS 証明書（アカウント側で配置。リポジトリに載せない）
+deploy/vps-docker/certs/
+*.pem
+*.key

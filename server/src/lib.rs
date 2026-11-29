@@ -105,6 +105,15 @@ pub fn build_router(state: AppState) -> Router {
         // プロジェクト一覧・検索（公開。仕様 §4.1・§4.2）
         .route("/projects", get(routes::projects::list_projects))
         .route("/search/projects", get(routes::projects::search_projects))
+        // プロジェクト詳細（公開。契約 `getProject`、`security: []`）。
+        //
+        // 読者ビュー（`/reading/`）とプロジェクトページは本経路を最初に叩き、
+        // 失敗するとエラー表示に落ちるため、公開ページの配信経路と同じ
+        // タスクで配線する（判断 29）。
+        .route(
+            "/projects/{projectId}",
+            get(routes::projects::get_project),
+        )
         // 公開フロー（POST /projects は require_auth 経由）
         .merge(
             Router::new().route(
@@ -399,6 +408,9 @@ pub(crate) mod test_support;
 
 #[cfg(test)]
 mod reader_routes_test;
+
+#[cfg(test)]
+mod project_detail_test;
 
 #[cfg(test)]
 mod tests {

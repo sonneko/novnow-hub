@@ -62,15 +62,32 @@ Workers + D1 を既定構成、VPS + Docker を代替構成とする（仕様: `
 
 1. **リポジトリを VPS にクローン**する。
 2. **環境変数を設定**：`deploy/vps-docker/.env` を作成し、アカウント側で値を入力。
-3. **イメージをビルド・起動**：
+3. **イメージをビルド・起動**（`edge`（nginx）と `hub`（API）の 2 サービスが起動する）：
    ```sh
    cd deploy/vps-docker
+   mkdir -p certs   # 手順 4 の証明書を置く
    docker compose up -d --build
    ```
-4. **nginx を設定・起動**：`deploy/vps-docker/nginx/novnow-hub.conf` を nginx の設定ディレクトリ（例 `/etc/nginx/conf.d/`）に配置し、サイトを有効化する。`docker-compose.yml` は nginx サービスを含まないため、nginx はホスト側で別途起動し、ホストから `hub:8080`（または公開したポート）へ到達できるようにする。TLS 証明書は設定中の `/etc/nginx/certs/` に配置し、プレースホルダ `novnow.example.com.fullchain.pem` / `novnow.example.com.key` を実際の証明書に置き換える。
+4. **TLS 証明書を配置**：`deploy/vps-docker/certs/`（既定。`HUB_CERT_DIR` で変更可）に `novnow.example.com.fullchain.pem` / `novnow.example.com.key` を置く。プレースホルダ名は実際の証明書名に合わせて `REF:deploy/vps-docker/nginx/novnow-hub.conf` の `ssl_certificate` を書き換える。証明書はリポジトリに置かない（`REF:.gitignore` で除外）。
 5. **検証**：公開ドメインの `/api/v1/meta` と公開ページが 200 で応答することを確認（`REF:deploy/monitoring/healthcheck.sh` で自動化）。
 
-**現時点の VPS 構成の制約（重要）**: サーバーバイナリ（`server/`）は API のみを配信し、公開ページ（静的 HTML）を配信するルートを持たない。Docker イメージは `web/dist` を `/app/web-dist` に配置するが、サーバーはこれを配信しないため、公開ページの配信経路は未整備である（nginx 設定も `location /` をサーバーへ逆プロキシしている）。また、契約にある `GET /setup/resolve`・`GET /projects/{id}/setup`・`GET /projects/{id}/reading` 等はネイティブサーバーに未配線であり、VPS 構成では該当機能が 404 になる（判断: `REF:docs/handoff.md` §4 判断 27）。上記は後続タスクとして記録し、本ガイドでは制約として明示する。
+### 静的配信の分担（重要）
+
+サーバーバイナリ（`server/`）は **API のみ**を配信し、静的配信のコードを持たない。公開ページ（Astro の事前描画成果物 `web/dist`）の配信は `edge`（nginx）が担う（判断: `REF:docs/handoff.md` §4 判断 29）。
+
+| パス | 担当 | 挙動 |
+|---|---|---|
+| `/`・`/reading/`・`/projects/` 等 | `edge`（nginx） | `web/dist` から配信。`try_files $uri $uri/ $uri/index.html /index.html` |
+| `/api/`・`/internal/` | `hub`（:8080） | 逆プロキシ |
+| `/healthz` | `edge` | 200 を返す（`80`／`443` の両方。外形監視用） |
+
+- クエリ文字列（`/reading/?projectId=…`）は静的ファイルの配信でも保持される。
+- アプリのデータ取得はクライアント側の JS が `/api/v1/...` を呼ぶため、静的 HTML を返したあとに API が応答すれば画面が成立する。
+- `edge` はホストの `80`／`443` を公開し、`hub` はホストへ公開しない（`expose` のみ）。
+
+### 残る制約
+
+契約にあるうち `PATCH`／`DELETE /projects/{id}`、`/users/*`、`/search/users`、`GET|PATCH /notifications/settings`、チャット系はネイティブサーバーに未配線であり、該当機能は 404 になる（判断: `REF:docs/handoff.md` §4 判断 27・29）。
 
 ### ロールバック
 

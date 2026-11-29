@@ -18,13 +18,21 @@
 
 1. **リポジトリを VPS にクローン**。
 2. **環境変数を設定**: `deploy/vps-docker/.env` を作成し、アカウント側で値を入力。
-3. **イメージをビルド・起動**:
+3. **TLS 証明書を配置**: `deploy/vps-docker/certs/`（既定。`HUB_CERT_DIR` で変更可）に
+   `novnow.example.com.fullchain.pem` と `novnow.example.com.key` を置き、
+   `REF:deploy/vps-docker/nginx/novnow-hub.conf` の `ssl_certificate` を実際の名前に合わせる。
+   証明書はリポジトリに置かない（`REF:.gitignore` で除外）。
+4. **イメージをビルド・起動**: `edge`（nginx）と `hub`（API）の 2 サービスが起動する。
    ```sh
    cd deploy/vps-docker
    docker compose up -d --build
    ```
-4. **nginx を設定・起動**: `deploy/vps-docker/nginx/novnow-hub.conf` を `/etc/nginx/sites-available/` に配置し、サーブレットを有効化。TTL 証明書を配置。
-5. **検証**: 公開ドメインの `/api/v1/meta` と公開ページが 200 で応答することを確認（`REF:deploy/monitoring/healthcheck.sh` で自動化）。
+   - `edge` … ホストの `80`／`443` を公開。静的公開ページ（`web/dist`）を配信し、
+     `/api/` と `/internal/` だけを `hub:8080` へ逆プロキシする。
+   - `hub` … API のみを配信。ホストへは公開しない（`expose` のみ）。
+5. **検証**: 公開ドメインの `/`・`/reading/?projectId=…`・`/api/v1/meta` が 200 で応答することを確認
+   （`REF:deploy/monitoring/healthcheck.sh` で自動化）。TLS 証明書が未配置の間は
+   `http://<host>/healthz` だけが 200 を返すので、その状態でも外形監視の生死を確認できる。
 
 ## ロールバック
 
@@ -34,4 +42,8 @@
 ## 補足（判断記録）
 
 - **nginx 逆プロキシ**: VPS 構成では nginx で TLS 終端と反向代理を行い、サーバーは HTTP で待受する。判断は `REF:docs/handoff.md` §4 判断 22 に記録。
+- **静的配信の分担**: 静的公開ページはサーバーではなくエッジ nginx が配信する（`location /` は `try_files`）。
+  サーバーに静的な配信コードを足さないのは「サーバーは API のみ」という不変条件を守るため。
+  証明書未配置でも外形監視が通るよう `/healthz` を用意し、HTTP は `/healthz` 以外を HTTPS へ 301 する。
+  判断は `REF:docs/handoff.md` §4 判断 29 に記録。
 - ドメイン・証明書・秘密の設定はアカウント側の操作。本リポジトリは手順と設定のみを整える。

@@ -2,6 +2,12 @@
 #
 # 秘密は `.env`（リポジトリに載せない、REF:.gitignore で除外）から読み込む。
 # `.env.example` を参考にアカウント側で値を設定すること。
+#
+# 構成（判断: `REF:docs/handoff.md` §4 判断 29）:
+#   edge（nginx）… 静的公開ページを配信し、/api/ と /internal/ だけを hub へ逆プロキシ
+#   hub（server）… API のみを配信（静的配信コードを持たない）
+#
+# 公開ポートは edge のみ。hub はホストへ公開せず、内部ネットワークからのみ到達させる。
 
 services:
   hub:
@@ -11,8 +17,9 @@ services:
     image: novnow-hub:latest
     container_name: novnow-hub
     restart: unless-stopped
-    ports:
-      - "8080:8080"
+    # ホストへは公開しない（edge からのみ到達）。デバッグ時は `docker compose exec` を使う。
+    expose:
+      - "8080"
     environment:
       # 公開ベース URL（VPS のドメイン／IP に合わせて設定）。
       HUB_PUBLIC_BASE: ${HUB_PUBLIC_BASE:-http://localhost:8080}
@@ -27,6 +34,25 @@ services:
     volumes:
       # バックアップ対象のデータ永続化（必要に応じてマウント）。
       - hub-data:/app/data
+
+  edge:
+    build:
+      # エッジイメージもリポジトリのルートをコンテキストにする（`web/` を使うため）。
+      context: ../..
+      dockerfile: deploy/vps-docker/nginx/Dockerfile
+    image: novnow-hub-edge:latest
+    container_name: novnow-hub-edge
+    restart: unless-stopped
+    depends_on:
+      - hub
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # TLS 証明書はアカウント側で取得し、ホスト側のディレクトリをマウントする。
+      # 既定はホストの `./certs`（REF:.gitignore で除外）。証明書が無い間は
+      # 80 番の `/healthz` だけが応答する。
+      - ${HUB_CERT_DIR:-./certs}:/etc/nginx/certs:ro
 
 volumes:
   hub-data:
