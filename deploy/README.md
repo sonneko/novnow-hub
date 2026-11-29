@@ -9,7 +9,7 @@
 | 構成 | 用途 | 資材 | 手順 |
 |---|---|---|---|
 | Workers + D1（既定） | Cloudflare Workers 上にサーバー、D1 をデータ基盤とする既定構成 | `REF:deploy/workers-d1/wrangler.toml` | `REF:deploy/workers-d1/DEPLOY.md` |
-| VPS + Docker（代替） | 従来の VPS 上に Docker でデプロイする代替構成 | `REF:deploy/vps-docker/Dockerfile`、`REF:deploy/vps-docker/docker-compose.yml`、`REF:deploy/vps-docker/nginx/novnow-hub.conf` | `REF:deploy/vps-docker/DEPLOY.md` |
+| VPS + Docker（代替） | 従来の VPS 上に Docker でデプロイする代替構成。`edge`（nginx）が静的公開ページを配信し、`hub`（API）へ `/api/`・`/internal/` を逆プロキシする | `REF:deploy/vps-docker/Dockerfile`、`REF:deploy/vps-docker/docker-compose.yml`、`REF:deploy/vps-docker/nginx/Dockerfile`、`REF:deploy/vps-docker/nginx/novnow-hub.conf` | `REF:deploy/vps-docker/DEPLOY.md` |
 
 ## 外形監視
 

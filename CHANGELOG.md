@@ -25,6 +25,10 @@ novnow-hub の OSS としての初回リリースに向けた準備版。M1 か�
   - `server/src/ports.rs` に `D1Port` トレイトを追加（D1 接続のコード側準備。実接続はアカウント側待ち）。
   - `wrangler.toml` の `main` を wasm 出力パスに変更し、`assets.directory` を `./web/dist` に変更。
   - `deploy.yml` の `workingDirectory` を `./deploy/workers-d1` に変更し、`web-dist` アーティファクトを `./deploy/workers-d1/web/dist` に展開して wrangler.toml の `assets.directory` と整合。
+- **VPS + Docker 構成の静的配信経路と `GET /projects/{projectId}` の配線**（PR #64 予定、判断 29）
+  - エッジ nginx（`deploy/vps-docker/nginx/Dockerfile`）を compose の `edge` サービスとして追加し、静的公開ページ（`web/dist`）を `try_files` で配信。`/api/`・`/internal/` のみ `hub` へ逆プロキシし、`hub` はホスト非公開にした。
+  - `GET /projects/{projectId}`（匿名可・非公開／取り下げ済みは 404 で秘匿）を配線。読者ビューとプロジェクトページが VPS で開くようになった。
+  - `/healthz` を追加（TLS 証明書未配置でも外形監視が通る）。`return 301` の評価順で `/healthz` がリダイレクトされる問題と、`Content-Type` が `application/octet-stream` になる問題を修正。
 - **M7 §3 CI 拡張**（PR #56）
   - 契約互換性検査（独自差分チェックスクリプト `docs/script/check-openapi-compat.py`）。
   - `cargo audit`（真の脆弱性のみ失敗）・`npm audit`（production 依存のみ失敗）・カバレッジゲート。

@@ -13,7 +13,7 @@
 //! GitHub の概念は本層に漏らさず、すべてポート経由（`ProjectStoragePort`・
 //! `ContentPort`）でアクセスする。
 
-use axum::extract::{Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -415,7 +415,13 @@ pub struct ProjectPageResponse {
 }
 
 /// `ProjectRecord` をレスポンスに写像する（slug・publishedUrl は機械生成）。
-fn to_project_response(record: &registry::ProjectRecord, config: &crate::config::Config) -> ProjectResponse {
+///
+/// 一覧・検索（`listProjects`／`searchProjects`）と詳細（`getProject`）で
+/// 同じ写像を共有し、応答形状が契約の `Project` で一致することを保証する。
+pub(crate) fn to_project_response(
+    record: &registry::ProjectRecord,
+    config: &crate::config::Config,
+) -> ProjectResponse {
     ProjectResponse {
         id: record.project_id.clone(),
         slug: slugify(&record.title),
@@ -491,6 +497,28 @@ pub async fn list_projects(
         crate::project_index::list(&records, sort, params.cursor.as_deref(), limit)
             .map_err(ApiError::ValidationFailed)?;
     Ok(Json(to_page_response(page, &state.config)))
+}
+
+/// `GET /projects/{projectId}`（詳細、公開）。
+///
+/// 契約 `getProject` に準拠。`security: []` で認証不要。
+/// 応答は一覧・検索と同じ `Project` 形状（`to_project_response` を共有）で、
+/// 保管基盤の語彙（所有者／リポジトリ名等）は含めない。
+///
+/// 未登録の projectId は `404`。非公開・取り下げ済みの作品も、匿名で到達できる
+/// 公開読み取り系の他経路（tree／file／reading／setup）と同じ扱いに揃えて
+/// `404` とし、存在を秘匿する（設計 `REF:docs/designs/m3.md` §6.1）。
+pub async fn get_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<Json<ProjectResponse>, ApiError> {
+    let record = crate::routes::shared::resolve_project(&state, &project_id)?;
+    if record.visibility != crate::ports::ProjectVisibility::Public {
+        return Err(ApiError::NotFound(format!(
+            "プロジェクトが見つかりません: {project_id}"
+        )));
+    }
+    Ok(Json(to_project_response(&record, &state.config)))
 }
 
 /// `GET /search/projects`（検索、公開）。
