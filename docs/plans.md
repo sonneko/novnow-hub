@@ -111,7 +111,13 @@
   - [x] 配線: `server/src/routes/contents.rs`（tree・file）、`server/src/routes/reading.rs`（reading）、`server/src/routes/setup.rs`（setup・setup/resolve）、`server/src/routes/releases.rs` と `server/src/releases.rs`（releases）
   - [x] 検証: `cargo build`（警告 0）・`cargo test`（218 件成功）・`cargo clippy --locked --all-targets -- -D warnings` 通過。実サーバー起動（別プロセスの保管基盤代役）で 6 経路すべて 200／201 を実測し、未登録 404・不正入力 400・未認証 401・契約に無い `GET /releases` 405 も確認
   - [x] 配線: `GET /projects/{projectId}`（詳細、匿名可・非公開／取り下げ済みは 404 で秘匿、一覧と同じ写像を共有）— 判断 29
-  - [ ] 契約に残る未配線: `PATCH`/`DELETE /projects/{projectId}`（更新・取り下げ）、`PUT /projects/{projectId}/file`、`POST /projects/{projectId}/commit`、`/users/*`（`GET|PATCH /users/me`・`GET /users/{handle}`・`GET /users/me/projects`）、`/search/users`、`GET|PATCH /notifications/settings`、チャット系 6 操作（`chat/channels`・`.../messages`・`.../messages/{messageId}`）（後続タスク）
+  - [ ] 契約に残る未配線 17 操作（T2 で分割投入。下記 §2.1 のバッチ計画を参照）
+- [ ] **T2: 未配線 18 操作の分割投入**（仕様: REF:docs/specifications/api.md §5、設計: REF:docs/designs/api.md §5）— T1 完了を受けて着手。18 操作の内訳は**契約に残る 17 操作**と、**契約に無い `GET /projects/{projectId}/releases` 1 操作**（判断 28(a) の再検討トリガー待ち・本タスクでは実装しない）。分割案は §2.1。
+  - [x] バッチ 1: `/users/*` 4 操作＋`GET /search/users`（§2.1 の `A`）— 配線・検証済み（判断 30）
+  - [ ] バッチ 2: チャット 6 操作（`A` の `/users/me` に依存。§2.1 の `B`）
+  - [ ] バッチ 3: `PATCH`/`DELETE /projects/{projectId}`＋`GET|PATCH /notifications/settings`（§2.1 の `C`）
+  - [ ] バッチ 4: `PUT /projects/{projectId}/file`＋`POST /projects/{projectId}/commit`（§2.1 の `D`）
+  - [ ] バッチ 5（保留）: `GET /projects/{projectId}/releases`（契約追加が前提。§2.1 の `E`）
 - [x] 性能目標の実測検証（LCP・API p95・検索）とコスト実測（仕様: REF:docs/specifications/m7.md、設計: REF:docs/designs/m7.md）— 実測可能項目の測定と記録は PR #61 で完了。実際のブラウザ/サーバー/本番実測は後続タスク
   - [x] 測定結果記録（`docs/performance-measurement.md`、M7 §6.1・§6.2）
   - [ ] LCP 実際のブラウザ実測（Chrome/Lighthouse 未インストールのため未実施、後続タスク）
@@ -120,6 +126,29 @@
   - [ ] コスト実際の使用量実測（本番環境未デプロイのため未実施、後続タスク）
 
 完了条件: OSS として一般公開できる状態。
+
+<a id="t2-unwired-ops"></a>
+### T2: 未配線操作の分割投入（進行中）
+
+契約（`REF:api/openapi.yaml`、61 操作）に対してネイティブサーバーの `build_router`（`REF:server/src/lib.rs`）が配線済みの操作は 44。**未配線は 17 操作**で、これに**契約に存在しない `GET /projects/{projectId}/releases` 1 件**（判断 28(a)）を加えた **18 操作**が T2 の対象。`POST /internal/webhook` は契約外の内部エンドポイント（判断 12）で、この数に含めない。
+
+#### 分割方針
+
+依存関係（あるバッチの応答が次のバッチの前提になるもの）と、フロントエンドが既に接続済みかどうかで分割する。1 バッチ＝1 PR。
+
+| バッチ | 対象操作 | 認証 | 分割の理由 |
+|---|---|---|---|
+| **A** | `GET /users/me`・`PATCH /users/me`・`GET /users/{handle}`・`GET /users/me/projects`・`GET /search/users` | 要認証／匿名可 | 利用者像の基盤。チャットの編集・削除の権限判定（投稿者判定）と `PATCH /users/me` の通知設定が後続バッチの前提になるため最初に置く。5 操作で閉じており、既存の `ProjectRegistry` と同じ「インメモリ登録簿＋ポート経由」の型で実装できる |
+| **B** | チャット 6 操作（`GET|POST /chat/channels`・`GET|POST /chat/channels/{channelId}/messages`・`PATCH|DELETE .../messages/{messageId}`） | 匿名可／要認証 | **フロントエンド（`REF:web/src/components/pages/ChatPage.svelte`）が 6 操作すべてを既に呼んでおり、サーバー未配線のため実運用では動かない**。当初の設計では参照実装（`REF:web/server/chat-api.mjs`）のみで、ネイティブサーバー側が無い。投稿者判定に `A` の利用者像を使うため `A` の後 |
+| **C** | `PATCH /projects/{projectId}`・`DELETE /projects/{projectId}`・`GET /notifications/settings`・`PATCH /notifications/settings` | 所有者／要認証 | プロジェクトの更新・取り下げは `to_project_response` の写像を共有でき、`ETag`／`If-Match` の楽観ロックはチャット（`B`）と同じ規約を再利用する。通知設定は `NotificationStore` の拡張で閉じる |
+| **D** | `PUT /projects/{projectId}/file`・`POST /projects/{projectId}/commit` | 所有者／協働者 | **保管基盤への書き込み**であり、他バッチと独立して危険度が高い（パス検証・原子性・競合時のリトライ）。読み取り系の `ContentPort` とは別のポート（書き込み系）を要するため最後に置く |
+| **E**（保留） | `GET /projects/{projectId}/releases` | 匿名可 | **契約に存在しない**ため実装しない。判断 28(a) の再検討トリガー（novnow アプリが版を選択して取得する要件／作品ページに版履歴を出す仕様）に該当した場合のみ、契約追加とセットで着手する |
+
+#### 進め方の制約
+
+- **契約（`api/openapi.yaml`）を変更しない**。`docs/specifications/` も変更しない（記述ミスの修正を除く）。
+- 各バッチで `REF:docs/designs/api.md` §5 の該当節の「状態:」行を実態に更新し、実装判断を `REF:docs/handoff.md` §4 に記録する。
+- バッチごとに CI を緑にしてから次のバッチへ進む。
 
 ---
 
@@ -149,3 +178,16 @@
 - プラグイン機構（独自ライセンステンプレート・独自検証ルール）
 - 出所証明（コミット署名・透明性ログ・SLSA プロベナンス）
 - 通知の 90 日自動パージを含む保持ポリシーの精緻化
+
+---
+
+
+<a id="followups"></a>
+### 依存更新の恒久対策（T1 の CI 修正で生じたフォローアップ・未着手）
+
+T1（PR #64）の CI 修正で、`REF:.github/workflows/lockfile.yml` の `cargo generate-lockfile` が `REF:src-tauri/Cargo.toml` のキャレット制約（`tauri = "2"`）の範囲で常に最新へ再解決し、Rust クレートだけが上がって NPM 側（`@tauri-apps/api`）が取り残される問題が表面化した。T1 では NPM 側を 2.13 系へ追従させて CI を緑にしたが（`REF:docs/handoff.md` §4 判断 29(e)）、**発生自体を防ぐ恒久対策は未着手**。本タスク（T2）では実装せず、記録のみ行う。
+
+- [ ] `lockfile.yml` の生成方法を `cargo generate-lockfile`（最新へ再解決）から `cargo update --workspace`（既存の解決を維持）へ変更し、意図しない一括更新を止める
+- [ ] Rust クレートと NPM パッケージの minor 一致を CI で機械的に検査する（`tauri` クレートと `@tauri-apps/api` の minor を比較し、不一致なら失敗させる）
+- [ ] `src-tauri/Cargo.toml` に実質的な上限（`~2.13` 等）を置くか、Renovate／Dependabot 相当の専用 PR で更新する運用へ切り替える
+- [ ] 上記を実施したうえで、機能ブランチに `src-tauri/Cargo.lock` の更新が混入しないようにする（T1 の PR では分離できずに残った）

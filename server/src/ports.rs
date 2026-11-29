@@ -992,6 +992,72 @@ pub trait JobPort: Send + Sync {
 }
 
 // ============================================================================
+// 利用者像（設計 REF:docs/designs/api.md §5.2、契約 User / PublicUser）。
+//
+// 認証で得た Identity を初回の利用者像として登録し、以後は hub 管理ストアが
+// 表示名・自己紹介・アイコンの正となる。所属情報は持たない（設計 §5.2）。
+// ============================================================================
+
+/// 利用者像（契約 `User` に対応。自分の情報なので `bio` と `etag` を含む）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserProfile {
+    pub id: String,
+    /// 正規化済みハンドル（小文字）。
+    pub handle: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub bio: Option<String>,
+    /// 作成時刻（epoch 秒）。
+    pub created_at: i64,
+    /// 版識別子（契約 `User.etag`。`If-Match` の照合に使う）。
+    pub etag: String,
+}
+
+/// 公開利用者像（契約 `PublicUser` に対応。所属情報は含めない）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicUser {
+    pub id: String,
+    pub handle: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub bio: Option<String>,
+    /// 公開作品数。
+    pub published_project_count: i64,
+    pub created_at: i64,
+}
+
+/// `PATCH /users/me` の更新内容（契約 `UserUpdate`）。
+///
+/// 各項目は「未指定」と「明示的な null」を区別する。`bio` は
+/// `Option<Option<String>>` とし、`None` は据え置き、`Some(None)` は消去。
+#[derive(Debug, Clone, Default)]
+pub struct UserUpdate {
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+    pub bio: Option<Option<String>>,
+}
+
+/// 利用者像の参照・更新（設計 §5.2）。hub 管理ストアで実装する。
+pub trait UserPort: Send + Sync {
+    /// 利用者 ID で引く。
+    fn get_by_id(&self, id: &str) -> Option<UserProfile>;
+
+    /// ハンドルで引く（大文字小文字を問わない）。
+    fn get_by_handle(&self, handle: &str) -> Option<UserProfile>;
+
+    /// 更新する。`expected_etag` が現在値と異なれば `Conflict`。
+    fn update(
+        &self,
+        user_id: &str,
+        patch: &UserUpdate,
+        expected_etag: Option<&str>,
+    ) -> Result<UserProfile, PortError>;
+
+    /// 全利用者のスナップショット（検索の走査用）。
+    fn all(&self) -> Vec<UserProfile>;
+}
+
+// ============================================================================
 // Cloudflare D1（SQLite）バインディング用ポート（M7 §2.1、Worker ランタイム適応）。
 //
 // Phase 1 ではインメモリストア＋GitHub を主backとするため、D1 への実接続は

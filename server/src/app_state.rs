@@ -12,6 +12,7 @@ use crate::releases::SharedReleaseStore;
 use crate::routes::auth::StateStore;
 use crate::session::SharedSessionStore;
 use crate::notifications::SharedNotificationStore;
+use crate::users::SharedUserStore;
 use crate::verification::SharedVerificationService;
 use crate::webhook::{SharedRebuild, SharedWebhookStore};
 
@@ -45,6 +46,11 @@ pub struct AppState {
     pub jobs: SharedJobPort,
     /// 公開前検証（novnow 点検）の同期検証サービス（設計 §6.1）。
     pub verification: SharedVerificationService,
+    /// 利用者像の hub 管理ストア（設計 §5.2、契約 `User`／`PublicUser`）。
+    ///
+    /// 判断（`REF:docs/handoff.md` §4 判断 30）により、登録簿と同じく
+    /// インメモリで保持する。
+    pub users: SharedUserStore,
     /// リリース（版）レコードの hub 管理ストア（契約 `createRelease`）。
     ///
     /// 判断（`REF:docs/handoff.md` §4 判断 28）により、登録簿と同じく

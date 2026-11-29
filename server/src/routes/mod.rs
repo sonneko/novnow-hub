@@ -10,5 +10,6 @@ pub mod reading;
 pub mod releases;
 pub mod setup;
 pub mod shared;
+pub mod users;
 pub mod verify;
 pub mod webhook;
