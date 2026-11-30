@@ -30,7 +30,7 @@ use crate::app_state::AppState;
 use crate::error::ApiError;
 use crate::ports::{ContentPort, TreeEntryKind};
 
-use super::shared::{map_port_error, resolve_project, resolve_shell};
+use super::shared::{ensure_project_visible, map_port_error, optional_handle, resolve_project, resolve_shell};
 
 /// 本文として扱う拡張子。
 const BODY_EXTENSIONS: &[&str] = &["cnov", "md", "txt"];
@@ -59,8 +59,12 @@ pub struct ReadingDocumentResponse {
 pub async fn get_reading(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<ReadingDocumentResponse>, ApiError> {
     let record = resolve_project(&state, &project_id)?;
+    // 非公開・取り下げ済みは所有者にだけ見せる（判断 32）。
+    let reader = optional_handle(&state, &headers);
+    ensure_project_visible(&record, reader.as_deref(), &project_id)?;
     let shell_id = resolve_shell(&state, &project_id)?;
 
     let mut body_paths = collect_body_paths(&state, &shell_id).await?;

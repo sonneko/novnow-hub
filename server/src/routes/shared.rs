@@ -30,6 +30,49 @@ pub fn resolve_project(state: &AppState, project_id: &str) -> Result<ProjectReco
         .ok_or_else(|| ApiError::NotFound(format!("プロジェクトが見つかりません: {project_id}")))
 }
 
+/// 公開範囲を加味して、閲覧者がそのプロジェクトを見てよいかを判定する。
+///
+/// 公開（`public`）は誰でも見られる。非公開（`private`）と取り下げ済み
+/// （`archived`）は**所有者にだけ**見せ、匿名・非所有者には存在を秘匿して
+/// `404` を返す（`REF:docs/handoff.md` §4 判断 29(b)・判断 32）。
+///
+/// 所有者の判定はハンドルの大小同一視。チャット（`routes/chat.rs`）で
+/// 実装したものを読み取り 4 経路（`tree`／`file`／`reading`／`setup`）と
+/// 共用するため本モジュールへ移した（重複実装を作らない）。
+pub fn ensure_project_visible(
+    record: &ProjectRecord,
+    reader: Option<&str>,
+    project_id: &str,
+) -> Result<(), ApiError> {
+    if record.visibility == crate::ports::ProjectVisibility::Public {
+        return Ok(());
+    }
+    let is_owner = reader
+        .map(|handle| handle.eq_ignore_ascii_case(&record.owner_handle))
+        .unwrap_or(false);
+    if is_owner {
+        return Ok(());
+    }
+    Err(ApiError::NotFound(format!(
+        "プロジェクトが見つかりません: {project_id}"
+    )))
+}
+
+/// 認証ヘッダがあればその利用者のハンドルを返す（無効・欠落は匿名扱い）。
+///
+/// 読み取り系は匿名可（契約 `security: []`）のため、`require_auth` を通さずに
+/// 「誰が見ているか」だけを知りたい場面で使う。無効なトークンでも 401 にせず
+/// 匿名として通す（読めることを壊さない）。
+pub fn optional_handle(state: &AppState, headers: &axum::http::HeaderMap) -> Option<String> {
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|t| !t.is_empty())?;
+    let session = state.sessions.verify_access(token)?;
+    session.identity.map(|identity| identity.handle)
+}
+
 /// ポートエラーを API エラーへ写像する。
 pub fn map_port_error(e: PortError) -> ApiError {
     match e {
