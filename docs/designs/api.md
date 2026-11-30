@@ -125,13 +125,13 @@ slug 生成はタイトルを NFKC 正規化→小文字化→連続記号の圧
 
 ### 5.2 ユーザー（users）
 
-状態: 未実装・実装計画済み（`GET /users/me`・`/users/{handle}`・`/users/me/projects` は契約定義済みだがネイティブサーバーの `build_router` に未配線。判断: `REF:docs/handoff.md` §4 判断 27、REF:api/openapi.yaml）
+状態: 実装完了（`GET /users/me`・`PATCH /users/me`・`GET /users/{handle}`・`GET /users/me/projects`・`GET /search/users` を配線。REF:server/src/routes/users.rs, REF:server/src/users.rs, REF:server/src/ports.rs, REF:api/openapi.yaml）
 
-`users/me` はセッションから利用者を引いて返す。`handle` は一意索引を持ち、初回は GitHub の login を正規化（小文字）して採用、変更は許可（`profile_handle_history` を保持して旧 handle のリンクを 301 で案内）。`users/{handle}` の公開像は bio とアイコン・公開作品数のみを返し、所属情報は返さない。
+`users/me` はセッションから利用者を引いて返す。`handle` は一意索引を持ち、初回は GitHub の login を正規化（小文字）して採用、変更は許可（`profile_handle_history` を保持して旧 handle のリンクを 301 で案内）。`users/{handle}` の公開像は bio とアイコン・公開作品数のみを返し、所属情報は返さない。**実装**: 利用者像は hub 管理ストア（`UserStore`）を正とし、認証のたびに `Identity` から冪等に登録する（再ログインで `PATCH` の結果が上書きされない）。ハンドルは小文字へ正規化し、契約の `pattern` を正規表現 crate なしで検査する。`PATCH /users/me` は `If-Match` の値（引用符は外す。`*` は照合しない）を現在の `etag` と比較し、不一致は `409`。`displayName` の長さ（1〜80）・`bio`（500 以下）・`avatarUrl` の絶対 URL を検証する。`bio` は**省略なら据え置き・明示的な `null` なら消去**する（`Option<Option<String>>` で区別）。外部基盤が未設定時に返す空文字の `avatarUrl` は `format: uri` を破るため `None` に正規化する。`etag` は内容から導出した FNV-1a 64bit（同時更新の検出のみに使うため暗号学的強度は不要）。`GET /users/{handle}` の公開像は `publishedProjectCount`（**公開範囲が public の作品のみ**数える）を含み、`etag` と所属情報は返さない。`GET /users/me/projects` は**非公開・取り下げも含む自分の全件**を `updated_at DESC, project_id DESC` で返し、カーソルは公開一覧と混同しないよう `mine:` 接頭辞を付ける。`GET /search/users` はハンドル・表示名の部分一致で、関連度は「ハンドル完全一致 > 前方一致 > 部分一致 > 表示名一致」の順。設計の `profile_handle_history`（旧 handle の 301 案内）は未実装（ハンドル変更の操作が契約に無いため）。
 
 ### 5.3 プロジェクト（projects）
 
-状態: 実装中（一覧 `GET /projects`・作成 `POST /projects`・`GET /search/projects`・リリース作成 `POST /projects/{projectId}/releases` は実装済み。詳細 `GET /projects/{projectId}`・更新・取り下げは未配線。REF:server/src/routes/projects.rs, REF:server/src/routes/releases.rs, REF:server/src/releases.rs, REF:server/src/registry.rs, REF:server/src/project_index.rs, REF:api/openapi.yaml）
+状態: 実装中（一覧 `GET /projects`・作成 `POST /projects`・詳細 `GET /projects/{projectId}`・`GET /search/projects`・リリース作成 `POST /projects/{projectId}/releases` は実装済み。更新 `PATCH`・取り下げ `DELETE` は未配線（T2 のバッチ 3）。REF:server/src/routes/projects.rs, REF:server/src/routes/releases.rs, REF:server/src/releases.rs, REF:server/src/registry.rs, REF:server/src/project_index.rs, REF:api/openapi.yaml）
 
 作成系は zip 取込（`multipart/form-data`、上限 50MB）と `archive_url` 指定（`{"source":{"kind":"archive_url","url":"…"}}`、hub がその URL から zip を取得）の 2 経路とする。外部ソースの指定に保管基盤の種別を含めないことで、契約から GitHub の語彙を排除する。取込時は展開→検証→保管単位作成→原子コミット→DB 登録の順で、途中失敗は作成済み保管単位の削除補償を行う。`GET /projects` は表示順 `updated_at DESC, id DESC` でカーソルページネーション。`DELETE /projects/{id}` は hub 側の `visibility='archived'` への論理削除で、GitHub のリポジトリは消さない。
 
@@ -167,7 +167,7 @@ IssuePort 越しに GitHub Issues を操作する。hub 側は一覧の投影（
 
 ### 5.9 検索（search）
 
-状態: 実装中（`GET /search/projects` はインメモリ軽量インデックスで実装済み。`GET /search/users` は未配線。REF:server/src/project_index.rs, REF:server/src/routes/projects.rs, REF:api/openapi.yaml）
+状態: 実装完了（`GET /search/projects` はインメモリ軽量インデックス、`GET /search/users` は利用者ストアの走査で実装済み。REF:server/src/project_index.rs, REF:server/src/routes/projects.rs, REF:server/src/routes/users.rs, REF:api/openapi.yaml）
 
 `search_index` テーブルへの SQL 検索。正規化は NFKC + casefold + かなの区別なし畳み込み（任意）。タグは複数指定時 AND。ソートは `relevance`（前方一致優先→更新日）と `updated` の 2 種。インデックス更新はプロジェクトの作成・更新・可視性変更の各トランザクションのコミット後に非同期投入する。
 

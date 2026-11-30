@@ -46,6 +46,8 @@ pub mod routes;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod session;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod users;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod verification;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod verify;
@@ -83,6 +85,8 @@ use crate::routes::auth::StateStore;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::session::SessionStore;
 #[cfg(not(target_arch = "wasm32"))]
+use crate::users::UserStore;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::webhook::{LoggingRebuild, WebhookStore};
 
 /// 全ルーターを組み立てる。
@@ -102,6 +106,29 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/refresh", post(routes::auth::refresh))
         .route("/auth/logout", post(routes::auth::logout))
         .route("/auth/account", delete(routes::auth::account))
+        // 利用者像（設計 §5.2、契約 `users`）。
+        //
+        // 認証必須の `/users/me` と公開の `/users/{handle}` を別ルーターに分け、
+        // 前者にだけ `require_auth` を適用する。`/users/me/projects` は
+        // `/users/{handle}` より先に一致させる必要があるため、同じ公開ルーター内で
+        // 先に登録する（axum は登録順ではなく静的な優先度で一致するが、
+        // `me` がハンドルとして解釈されないよう明示する）。
+        .route("/search/users", get(routes::users::search_users))
+        .route("/users/me/projects", get(routes::users::list_my_projects).route_layer(
+            axum::middleware::from_fn_with_state(state.clone(), middleware::require_auth),
+        ))
+        .route("/users/{handle}", get(routes::users::get_user_by_handle))
+        .merge(
+            Router::new()
+                .route(
+                    "/users/me",
+                    get(routes::users::get_me).patch(routes::users::update_me),
+                )
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    middleware::require_auth,
+                )),
+        )
         // プロジェクト一覧・検索（公開。仕様 §4.1・§4.2）
         .route("/projects", get(routes::projects::list_projects))
         .route("/search/projects", get(routes::projects::search_projects))
@@ -383,6 +410,8 @@ pub fn build_app_state(config: Config) -> AppState {
     ));
 
     let releases = Arc::new(ReleaseStore::new());
+    // 利用者像の hub 管理ストア（設計 §5.2、判断 30）。
+    let users = Arc::new(UserStore::new());
 
     AppState {
         config: config.clone(),
@@ -399,12 +428,15 @@ pub fn build_app_state(config: Config) -> AppState {
         derivation,
         jobs,
         verification,
+        users,
         releases,
     }
 }
 
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod users_routes_test;
 
 #[cfg(test)]
 mod reader_routes_test;

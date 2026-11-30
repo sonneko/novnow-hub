@@ -29,6 +29,11 @@ novnow-hub の OSS としての初回リリースに向けた準備版。M1 か�
   - エッジ nginx（`deploy/vps-docker/nginx/Dockerfile`）を compose の `edge` サービスとして追加し、静的公開ページ（`web/dist`）を `try_files` で配信。`/api/`・`/internal/` のみ `hub` へ逆プロキシし、`hub` はホスト非公開にした。
   - `GET /projects/{projectId}`（匿名可・非公開／取り下げ済みは 404 で秘匿）を配線。読者ビューとプロジェクトページが VPS で開くようになった。
   - `/healthz` を追加（TLS 証明書未配置でも外形監視が通る）。`return 301` の評価順で `/healthz` がリダイレクトされる問題と、`Content-Type` が `application/octet-stream` になる問題を修正。
+- **T2 バッチ 1: 利用者像の API を配線**（PR #65 予定、判断 30）
+  - `GET /users/me`・`PATCH /users/me`・`GET /users/{handle}`・`GET /users/me/projects`・`GET /search/users` を配線（契約は変更なし）。
+  - 利用者像は hub 管理ストア（`server/src/users.rs` の `UserStore`）を正とし、認証のたびに冪等に登録する。`PATCH` は `If-Match` による楽観ロック（不一致は 409）。
+  - `GET /users/me/projects` は**非公開・取り下げも含む**自分の全件を返す（公開一覧との違い）。`GET /users/{handle}` の公開像は公開作品数のみを数え、所属情報と `etag` は返さない。
+  - 実機検証で、外部基盤が返す空文字の `avatarUrl` が契約の `format: uri` に反していたため `None` へ正規化した。
 - **M7 §3 CI 拡張**（PR #56）
   - 契約互換性検査（独自差分チェックスクリプト `docs/script/check-openapi-compat.py`）。
   - `cargo audit`（真の脆弱性のみ失敗）・`npm audit`（production 依存のみ失敗）・カバレッジゲート。
