@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use crate::adapters::github::SharedGitHubAdapter;
+use crate::chat::SharedChatStore;
 use crate::config::Config;
 use crate::derivatives::SharedDerivativeStore;
 use crate::jobs::SharedJobPort;
@@ -51,6 +52,11 @@ pub struct AppState {
     /// 判断（`REF:docs/handoff.md` §4 判断 30）により、登録簿と同じく
     /// インメモリで保持する。
     pub users: SharedUserStore,
+    /// チャットの hub 管理ストア（設計 §5.8、契約 `ChatChannel`／`ChatMessage`）。
+    ///
+    /// 判断（`REF:docs/handoff.md` §4 判断 31）により、登録簿と同じく
+    /// インメモリで保持する。
+    pub chat: SharedChatStore,
     /// リリース（版）レコードの hub 管理ストア（契約 `createRelease`）。
     ///
     /// 判断（`REF:docs/handoff.md` §4 判断 28）により、登録簿と同じく

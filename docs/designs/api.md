@@ -161,9 +161,13 @@ IssuePort 越しに GitHub Issues を操作する。hub 側は一覧の投影（
 
 ### 5.8 チャット（chat）
 
-状態: 実装完了（REF:web/server/chat-port.mjs, REF:web/server/chat-api.mjs, REF:api/openapi.yaml）
+状態: 実装完了（hub ネイティブ実装。REF:server/src/chat.rs, REF:server/src/routes/chat.rs, REF:api/openapi.yaml。参照実装として REF:web/server/chat-port.mjs, REF:web/server/chat-api.mjs）
 
 本リポジトリには契約検証・ブラウザ確認用の SQLite-backed ChatPort 参照実装を置く。チャットデータは hub 管理ストア（`chat_channels`、`chat_messages`、`chat_room_reads`）にのみ保存する。メンションは `@handle` をパースして `mentions` に保存し、`chat_notification_outbox` へ記録した通知イベントを購読者へ発行する。編集前の本文は `chat_message_revisions` に保持し、削除は論理削除（本文を `［削除されました］` に置換してフラグを保持）とする。メッセージ一覧取得では認証済み利用者の既読位置を進め、ルーム一覧の `unreadCount` を算出する。編集・削除は `ChatMessage.etag`（本文・編集日時・削除状態から導出した版識別子）を `If-Match` で照合し、不一致は `conflict`（409）とする。SSE は M7 で検討し、Phase 1 の UI は 5 秒間隔でポーリングする（参照実装では `REF:web/src/components/pages/ChatPage.svelte` が 5 秒間隔のポーリングと未読表示、編集時の `If-Match` 送信を実装）。開発用に `--seed-demo` によるデモ種子（3 ルームとサンプルメッセージ）も提供する。
+
+**実装**（T2 バッチ B）: 6 操作（ルーム一覧・ルーム作成・メッセージ一覧・投稿・編集・削除）を `ChatPort` 越しに配線した。読み取り 2 操作は匿名可（認証ヘッダがあれば閲覧者として未読件数を算出し、無効でも 401 にせず匿名扱い）、書き込み 4 操作は `require_auth` を通す。ルーム作成はプロジェクト所有者のみ、非公開プロジェクトのチャットは所有者にだけ見せ、匿名・非所有者には `404` で秘匿する（作成と読み取りの可否判定を共通化）。**永続化は未実装**であり、`ChatStore` はプロセス内メモリに保持する（再起動で消える。判断 31）。ページングは新しい方から `limit` 件を取ってページ内は古い順に返し、カーソルは `created_at:messageId`、`nextCursor` はさらに古いメッセージがある時のみ非 null。既読位置は**先頭ページ（カーソル無し）を読んだ時だけ**前進させ、投稿では前進させない（未読は「自分以外・未削除・既読位置より後」）。版識別子は本文・編集日時・作成日時・削除状態の FNV-1a 64bit 16 進（参照実装は SHA-256/base64url。同時更新検出のみに使うため強度は問わない）。削除は冪等で、2 回目は本文も版も変えない。メンションは登録済み利用者へ `NotificationKind::Mention` を発行する（自分自身へのメンションは送らない）。
+
+既知の未実装: 契約が 4 経路すべてに定義する `X-Unread-Count` レスポンスヘッダ、および `POST` 2 本の `Idempotency-Key`。未読件数は本文の `unreadCount` のみで返しており、参照実装 `REF:web/server/chat-api.mjs` も同ヘッダを実装せず `REF:web/src/components/pages/ChatPage.svelte` も本文だけを読むため、UI 互換性への影響はない（判断 31）。
 
 ### 5.9 検索（search）
 

@@ -114,7 +114,7 @@
   - [ ] 契約に残る未配線 17 操作（T2 で分割投入。下記 §2.1 のバッチ計画を参照）
 - [ ] **T2: 未配線 18 操作の分割投入**（仕様: REF:docs/specifications/api.md §5、設計: REF:docs/designs/api.md §5）— T1 完了を受けて着手。18 操作の内訳は**契約に残る 17 操作**と、**契約に無い `GET /projects/{projectId}/releases` 1 操作**（判断 28(a) の再検討トリガー待ち・本タスクでは実装しない）。分割案は §2.1。
   - [x] バッチ 1: `/users/*` 4 操作＋`GET /search/users`（§2.1 の `A`）— 配線・検証済み（判断 30）
-  - [ ] バッチ 2: チャット 6 操作（`A` の `/users/me` に依存。§2.1 の `B`）
+  - [x] バッチ 2: チャット 6 操作（`A` の `/users/me` に依存。§2.1 の `B`）— 配線・検証済み（判断 31）
   - [ ] バッチ 3: `PATCH`/`DELETE /projects/{projectId}`＋`GET|PATCH /notifications/settings`（§2.1 の `C`）
   - [ ] バッチ 4: `PUT /projects/{projectId}/file`＋`POST /projects/{projectId}/commit`（§2.1 の `D`）
   - [ ] バッチ 5（保留）: `GET /projects/{projectId}/releases`（契約追加が前提。§2.1 の `E`）
@@ -130,7 +130,7 @@
 <a id="t2-unwired-ops"></a>
 ### T2: 未配線操作の分割投入（進行中）
 
-契約（`REF:api/openapi.yaml`、61 操作）に対してネイティブサーバーの `build_router`（`REF:server/src/lib.rs`）が配線済みの操作は 44。**未配線は 17 操作**で、これに**契約に存在しない `GET /projects/{projectId}/releases` 1 件**（判断 28(a)）を加えた **18 操作**が T2 の対象。`POST /internal/webhook` は契約外の内部エンドポイント（判断 12）で、この数に含めない。
+契約（`REF:api/openapi.yaml`、61 操作）に対してネイティブサーバーの `build_router`（`REF:server/src/lib.rs`）が配線済みの操作は **55**（バッチ A・B 完了時点）。**未配線は 6 操作**（バッチ C の 4・バッチ D の 2）で、これに**契約に存在しない `GET /projects/{projectId}/releases` 1 件**（判断 28(a)、実装しない）を加えた **7 操作**が T2 の残り。`POST /internal/webhook` は契約外の内部エンドポイント（判断 12）で、この数に含めない。
 
 #### 分割方針
 
@@ -143,6 +143,14 @@
 | **C** | `PATCH /projects/{projectId}`・`DELETE /projects/{projectId}`・`GET /notifications/settings`・`PATCH /notifications/settings` | 所有者／要認証 | プロジェクトの更新・取り下げは `to_project_response` の写像を共有でき、`ETag`／`If-Match` の楽観ロックはチャット（`B`）と同じ規約を再利用する。通知設定は `NotificationStore` の拡張で閉じる |
 | **D** | `PUT /projects/{projectId}/file`・`POST /projects/{projectId}/commit` | 所有者／協働者 | **保管基盤への書き込み**であり、他バッチと独立して危険度が高い（パス検証・原子性・競合時のリトライ）。読み取り系の `ContentPort` とは別のポート（書き込み系）を要するため最後に置く |
 | **E**（保留） | `GET /projects/{projectId}/releases` | 匿名可 | **契約に存在しない**ため実装しない。判断 28(a) の再検討トリガー（novnow アプリが版を選択して取得する要件／作品ページに版履歴を出す仕様）に該当した場合のみ、契約追加とセットで着手する |
+
+#### バッチ B（チャット）の実装方針（実装済み・判断 31）
+
+チャットの**参照実装**（`REF:web/server/chat-port.mjs`・`REF:web/server/chat-api.mjs`）が既に存在し、`REF:web/src/components/pages/ChatPage.svelte` が 6 操作すべてをその参照実装の意味論で呼んでいる。ネイティブサーバー側は未配線のため、本番構成ではチャット画面が動かない。バッチ B はこの 6 操作を `build_router` に配線する。
+
+- **意味論は参照実装に合わせる**（独自仕様を発明しない）: 論理削除の本文置換、`mentions` の抽出規則、`etag`（本文・編集日時・作成日時・削除状態から導出）による `If-Match` 照合、`unreadCount` は「自分以外の未削除メッセージのうち既読位置より後の件数」。
+- **永続化はしない**（インメモリ）。参照実装は SQLite だが、ネイティブサーバーは登録簿・通知・リリース・利用者像と同じくインメモリであり、DB 導入時に差し替える方針（判断 2・30）。永続化の要否は別途の判断とする。
+- 契約（`REF:api/openapi.yaml`）と `docs/specifications/` は変更しない。
 
 #### 進め方の制約
 
@@ -178,6 +186,37 @@
 - プラグイン機構（独自ライセンステンプレート・独自検証ルール）
 - 出所証明（コミット署名・透明性ログ・SLSA プロベナンス）
 - 通知の 90 日自動パージを含む保持ポリシーの精緻化
+
+---
+
+<a id="persistence"></a>
+### 利用者像とチャットの永続化（方針提案・T2 バッチ B 時点で未実装）
+
+利用者像（`REF:server/src/users.rs`、判断 30）とチャット（`REF:server/src/chat.rs`、判断 31）は、登録簿・通知・リリースと同じく**インメモリ**で持っている。したがって**プロセスの再起動でプロフィールの変更・ルーム・メッセージ・既読位置がすべて消える**。読者は読めるが、投稿物は残らない。この状態は「フロントエンドが既に呼んでいる 6 操作が本番で動く」という T2 の目的は満たすが、**利用者が書いたものを失う**ため、公開運用の前提としては不足している。方針を以下に整理し、実装は別タスク（T3 相当）に送る。
+
+**T2 の範囲で実装しない理由**: 永続化は 1 機能の追加ではなく、ストア層の差し替え（`UserPort`／`ChatPort` の実装追加）、スキーマのマイグレーション、複数インスタンス時の整合（既読位置の更新競合）、バックアップ・保持ポリシーまで含む横断的な変更になる。加えて設計 §6.1 の DB スキーマ（`chat_channels`・`chat_messages`・`chat_room_reads`・`users`）と、参照実装の SQLite スキーマ（`REF:web/server/chat-port.mjs`）の突き合わせという設計判断を伴うため、1 PR のバッチに混ぜない。
+
+**推奨案（第 1 候補）: 参照実装のスキーマをそのまま正として SQLite に寄せる。**
+
+- チャットは `REF:web/server/chat-port.mjs` が既に SQLite スキーマ（`chat_channels`／`chat_messages`／`chat_room_reads`）を持ち、`unreadCount` の SQL もそこにある。**サーバー側だけを同じ形に寄せれば、意味論の二重実装を解消できる**（現在は JS と Rust で同じ規則を 2 回書いており、片方だけ直る危険がある）。
+- 利用者像は `users`（id・handle・display_name・avatar_url・bio・created_at・etag の導出元）を 1 表で足りる。`ensure_from_identity` の冪等登録は `INSERT ... ON CONFLICT DO NOTHING` にそのまま写像できる。
+- 実装形態は `ports.rs` の trait を変えずに `SqliteUserStore`／`SqliteChatStore` を足し、`build_app_state` で差し替える（判断 2 の「DB 導入時に差し替えのみで移行」を実行する形）。**既存のインメモリ実装はテスト・開発用に残す**。
+- 依存追加は `rusqlite`（bundled）1 つで足りる見込み。ただし本サンドボックスは crates.io に到達できないため、**依存追加は CI で確認する必要がある**（オフラインで完結する現状の `--locked --offline` 運用と衝突する点に注意）。
+
+**代替案（第 2 候補）: マネージド DB（Postgres 互換）へ寄せる。** 複数インスタンス・読み書き分離・監査ログまで見据えるならこちらだが、VPS + Docker の小規模構成（判断 29）には過剰で、コスト制約にも反する。Phase 2（hub 自前バックエンドへの移行）で再検討する。
+
+**最小案（第 3 候補）: チャットだけファイル追記（JSON Lines）で残す。** 依存追加なしで再起動をまたげるが、既読位置と `unreadCount` の整合、同時書き込み、編集・削除の反映を自前で持つことになり、**SQLite より実装量が増える**。長期運用には向かない。
+
+**判断の分かれ目**: 「再起動で投稿が消えることを許容するか」。許容するなら現状維持で、T2 の範囲は閉じる。許容しないなら第 1 候補を T3 の最初のバッチとして切り出す。**いずれの場合も本タスクでは実装しない**（ユーザーの指示: 範囲を超えるなら方針提案のみ）。
+
+**着手時の作業項目（第 1 候補を選んだ場合）**:
+
+- [ ] `server/src/users.rs`・`server/src/chat.rs` のインメモリ実装を trait 越しに残したまま、SQLite 実装を追加する（`ChatPort`／`UserPort` のシグネチャは変えない）
+- [ ] マイグレーション（`migrations/NNNN_*.sql`）を追加し、`chat_channels`・`chat_messages`・`chat_room_reads`・`users` を作る（設計 §6.1 と参照実装のスキーマを突き合わせる）
+- [ ] `HUB_DATABASE_PATH` を設定に足し、未設定時は従来どおりインメモリ（開発・テストの既定を壊さない）
+- [ ] 既読位置の更新競合（同一利用者の同時読み取り）を `INSERT ... ON CONFLICT ... DO UPDATE` で単文化する
+- [ ] 再起動をまたぐ統合テスト（投稿 → 再起動 → 履歴と未読が保たれる）を追加する
+- [ ] 保持ポリシー（通知の 90 日パージに相当するチャットの扱い）を決める
 
 ---
 
