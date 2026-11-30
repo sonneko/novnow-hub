@@ -1058,6 +1058,110 @@ pub trait UserPort: Send + Sync {
 }
 
 // ============================================================================
+// チャット（設計 REF:docs/designs/api.md §5.8、契約 ChatChannel / ChatMessage）。
+//
+// チャットデータは hub 管理ストアにのみ保存し、外部基盤へは送らない。
+// 意味論は参照実装（REF:web/server/chat-port.mjs）に合わせる（判断 31）。
+// ============================================================================
+
+/// チャットルーム（契約 `ChatChannel`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatChannel {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// 閲覧者の未読件数（匿名閲覧では常に 0）。
+    pub unread_count: i64,
+    /// 作成時刻（epoch 秒）。
+    pub created_at: i64,
+}
+
+/// チャットメッセージ（契約 `ChatMessage`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub id: String,
+    pub channel_id: String,
+    pub author_handle: String,
+    pub body: String,
+    pub mentions: Vec<String>,
+    /// 編集時刻（epoch 秒）。未編集は `None`（契約は `null` を許す）。
+    pub edited_at: Option<i64>,
+    pub deleted: bool,
+    pub created_at: i64,
+    /// 版識別子（`If-Match` の照合に使う）。
+    pub etag: String,
+}
+
+/// 投稿の結果。`recipients` は通知のファンアウト先（メンションされた利用者）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatPostResult {
+    pub message: ChatMessage,
+    pub recipients: Vec<String>,
+}
+
+/// チャットの操作（設計 §5.8）。hub 管理ストアで実装する。
+pub trait ChatPort: Send + Sync {
+    /// ルーム一覧（作成順）。`reader_handle` があれば未読件数を数える。
+    fn list_channels(
+        &self,
+        project_id: &str,
+        reader_handle: Option<&str>,
+    ) -> Result<Vec<ChatChannel>, PortError>;
+
+    /// ルームを作成する。
+    fn create_channel(
+        &self,
+        project_id: &str,
+        name: &str,
+        description: Option<&str>,
+        now: i64,
+    ) -> Result<ChatChannel, PortError>;
+
+    /// メッセージ履歴（新しい方から `limit` 件を取り、ページ内は古い順）。
+    fn list_messages(
+        &self,
+        project_id: &str,
+        channel_id: &str,
+        reader_handle: Option<&str>,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<ChatMessage>, Option<String>), PortError>;
+
+    /// メッセージを投稿する。
+    fn post_message(
+        &self,
+        project_id: &str,
+        channel_id: &str,
+        author_handle: &str,
+        body: &str,
+        now: i64,
+    ) -> Result<ChatPostResult, PortError>;
+
+    /// メッセージを編集する（投稿者のみ・`expected_etag` は任意）。
+    #[allow(clippy::too_many_arguments)]
+    fn edit_message(
+        &self,
+        project_id: &str,
+        channel_id: &str,
+        message_id: &str,
+        actor_handle: &str,
+        body: &str,
+        expected_etag: Option<&str>,
+        now: i64,
+    ) -> Result<ChatMessage, PortError>;
+
+    /// メッセージを論理削除する（投稿者またはプロジェクト所有者）。
+    fn delete_message(
+        &self,
+        project_id: &str,
+        channel_id: &str,
+        message_id: &str,
+        actor_handle: &str,
+        is_project_owner: bool,
+    ) -> Result<(), PortError>;
+}
+
+// ============================================================================
 // Cloudflare D1（SQLite）バインディング用ポート（M7 §2.1、Worker ランタイム適応）。
 //
 // Phase 1 ではインメモリストア＋GitHub を主backとするため、D1 への実接続は

@@ -24,6 +24,8 @@ pub mod adapters;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod app_state;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod chat;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod derivatives;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod jobs;
@@ -72,6 +74,8 @@ use crate::adapters::github::{DerivationAdapter, GitHubAdapter};
 use crate::app_state::AppState;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::config::Config;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::chat::ChatStore;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::derivatives::DerivativeStore;
 #[cfg(not(target_arch = "wasm32"))]
@@ -152,6 +156,39 @@ pub fn build_router(state: AppState) -> Router {
                     ),
                 ),
             ),
+        )
+        // チャット（設計 §5.8、契約 `chat`）。
+        //
+        // 読み取り 2 操作は匿名可、書き込み 4 操作は `require_auth` を通す。
+        // 未読件数を出すため、読み取りでも認証ヘッダがあれば閲覧者として扱う
+        // （なければ匿名。401 にはしない）。
+        .route(
+            "/projects/{projectId}/chat/channels",
+            get(routes::chat::list_channels),
+        )
+        .route(
+            "/projects/{projectId}/chat/channels/{channelId}/messages",
+            get(routes::chat::list_messages),
+        )
+        .merge(
+            Router::new()
+                .route(
+                    "/projects/{projectId}/chat/channels",
+                    post(routes::chat::create_channel),
+                )
+                .route(
+                    "/projects/{projectId}/chat/channels/{channelId}/messages",
+                    post(routes::chat::post_message),
+                )
+                .route(
+                    "/projects/{projectId}/chat/channels/{channelId}/messages/{messageId}",
+                    axum::routing::patch(routes::chat::edit_message)
+                        .delete(routes::chat::delete_message),
+                )
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    middleware::require_auth,
+                )),
         )
         // M4 コラボレーション：変更提案・課題・自動マージ（公開読み取り）。
         .merge(
@@ -412,6 +449,8 @@ pub fn build_app_state(config: Config) -> AppState {
     let releases = Arc::new(ReleaseStore::new());
     // 利用者像の hub 管理ストア（設計 §5.2、判断 30）。
     let users = Arc::new(UserStore::new());
+    // チャットの hub 管理ストア（設計 §5.8、判断 31）。
+    let chat = Arc::new(ChatStore::new());
 
     AppState {
         config: config.clone(),
@@ -429,6 +468,7 @@ pub fn build_app_state(config: Config) -> AppState {
         jobs,
         verification,
         users,
+        chat,
         releases,
     }
 }
@@ -437,6 +477,8 @@ pub fn build_app_state(config: Config) -> AppState {
 pub(crate) mod test_support;
 #[cfg(test)]
 mod users_routes_test;
+#[cfg(test)]
+mod chat_routes_test;
 
 #[cfg(test)]
 mod reader_routes_test;
