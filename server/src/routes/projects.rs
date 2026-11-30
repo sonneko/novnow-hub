@@ -13,7 +13,7 @@
 //! GitHub の概念は本層に漏らさず、すべてポート経由（`ProjectStoragePort`・
 //! `ContentPort`）でアクセスする。
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{Extension, Path, Request, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -291,10 +291,15 @@ pub async fn create_project(
         visibility,
         shell_id: shell.id.clone(),
         default_branch: shell.default_branch.clone(),
-        etag: shell.etag.clone(),
+        // 版識別子はメタから導出した hub 管理の値とする（判断 32）。
+        // 保管基盤の ETag はコンテンツ（tree／file）の版として残る。
+        etag: String::new(),
         created_at: now,
         updated_at: now,
     };
+    let mut record = record;
+    record.etag = registry::derive_project_etag(&record);
+    let etag = record.etag.clone();
     state.projects.register(record);
 
     // 公開完了レスポンス（設計 §2.2）。
@@ -309,7 +314,7 @@ pub async fn create_project(
         derivative_policy: "allowed".to_string(),
         derivative_count: 0,
         default_branch_name: shell.default_branch.clone(),
-        etag: shell.etag.clone(),
+        etag,
         created_at: iso8601(now),
         updated_at: iso8601(now),
         published_url: published_url(&state.config, &project_id),
@@ -431,7 +436,7 @@ pub(crate) fn to_project_response(
         license: record.license.clone(),
         visibility: registry::visibility_str(record.visibility).to_string(),
         tags: record.tags.clone(),
-        derivative_policy: "allowed".to_string(),
+        derivative_policy: record.derivative_policy.clone(),
         derivative_count: 0,
         default_branch_name: record.default_branch.clone(),
         etag: record.etag.clone(),
@@ -519,6 +524,179 @@ pub async fn get_project(
         )));
     }
     Ok(Json(to_project_response(&record, &state.config)))
+}
+
+/// `PATCH /projects/{projectId}` の本体（契約 `ProjectUpdate`）。
+///
+/// すべて任意項目で、**省略した項目は据え置き**（`tags: []` は明示的な全消し）。
+/// 契約の `minLength`／`maxLength` を手動で検査する（依存追加を避ける）。
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUpdateBody {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub visibility: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub derivative_policy: Option<String>,
+}
+
+/// `If-Match` ヘッダを正規化する（引用符を外す。空値と `*` は照合しない）。
+fn normalize_if_match(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get(axum::http::header::IF_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().trim_matches('"').to_string())
+        .filter(|v| !v.is_empty() && v != "*")
+}
+
+/// `PATCH /projects/{projectId}`（所有者のみ、契約 `updateProject`）。
+///
+/// 楽観ロックは `If-Match` と現在の `etag` の照合で行い、不一致は `409`。
+/// `etag` はメタの内容から導出した hub 管理の値に統一した（判断 32）。
+pub async fn update_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Extension(identity): Extension<crate::middleware::RequestIdentity>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ProjectUpdateBody>,
+) -> Result<Json<ProjectResponse>, ApiError> {
+    let current = crate::routes::shared::resolve_project(&state, &project_id)?;
+    let handle = identity
+        .session
+        .identity
+        .as_ref()
+        .map(|i| i.handle.clone())
+        .ok_or_else(|| ApiError::AuthenticationRequired("利用者の情報がありません".into()))?;
+    // 所有者以外は 403（仕様 §5.3「所有者」）。
+    if !handle.eq_ignore_ascii_case(&current.owner_handle) {
+        return Err(ApiError::PermissionDenied(
+            "プロジェクトを更新する権限がありません".into(),
+        ));
+    }
+    if let Some(expected) = normalize_if_match(&headers) {
+        if expected != current.etag {
+            return Err(ApiError::Conflict("プロジェクトの版が進んでいます".into()));
+        }
+    }
+
+    let mut next = current.clone();
+
+    if let Some(title) = body.title {
+        let title = title.trim().to_string();
+        let len = title.chars().count();
+        if len == 0 || len > 120 {
+            return Err(ApiError::ValidationFailed(
+                "title は 1〜120 文字にしてください".into(),
+            ));
+        }
+        next.title = title;
+    }
+    if let Some(description) = body.description {
+        let description = description.trim().to_string();
+        if description.chars().count() > 500 {
+            return Err(ApiError::ValidationFailed(
+                "description は 500 文字以下にしてください".into(),
+            ));
+        }
+        // 空文字は「説明を消す」と解釈する（契約は minLength: 1 のため省略で表す）。
+        next.description = if description.is_empty() {
+            None
+        } else {
+            Some(description)
+        };
+    }
+    if let Some(license) = body.license {
+        const LICENSES: &[&str] = &["cc0", "cc-by", "cc-by-sa", "cc-by-nc", "custom"];
+        if !LICENSES.contains(&license.as_str()) {
+            return Err(ApiError::ValidationFailed(format!(
+                "license が不正です: {license}"
+            )));
+        }
+        next.license = license;
+    }
+    if let Some(visibility) = body.visibility {
+        next.visibility = parse_visibility(&visibility)?;
+    }
+    if let Some(tags) = body.tags {
+        if tags.len() > 10 {
+            return Err(ApiError::ValidationFailed(
+                "tags は 10 件以下にしてください".into(),
+            ));
+        }
+        let mut cleaned = Vec::with_capacity(tags.len());
+        for tag in tags {
+            let tag = tag.trim().to_string();
+            if tag.is_empty() || tag.chars().count() > 50 {
+                return Err(ApiError::ValidationFailed(
+                    "tags の各要素は 1〜50 文字にしてください".into(),
+                ));
+            }
+            if !cleaned.contains(&tag) {
+                cleaned.push(tag);
+            }
+        }
+        next.tags = cleaned;
+    }
+    if let Some(policy) = body.derivative_policy {
+        const POLICIES: &[&str] = &["allowed", "allowed-with-conditions", "disallowed"];
+        if !POLICIES.contains(&policy.as_str()) {
+            return Err(ApiError::ValidationFailed(format!(
+                "derivativePolicy が不正です: {policy}"
+            )));
+        }
+        next.derivative_policy = policy;
+    }
+
+    // 更新時刻と版識別子を進める。
+    next.updated_at = registry::now_unix();
+    next.etag = registry::derive_project_etag(&next);
+    let saved = state
+        .projects
+        .update(next)
+        .ok_or_else(|| ApiError::NotFound(format!("プロジェクトが見つかりません: {project_id}")))?;
+    Ok(Json(to_project_response(&saved, &state.config)))
+}
+
+/// `DELETE /projects/{projectId}`（所有者のみ、契約 `deleteProject`）。
+///
+/// 仕様 §5.3「公開の取り下げ（GitHub リポジトリは削除しない）」に従い、
+/// **論理削除**（`visibility = archived`）のみを行う。
+/// `ProjectStoragePort::delete_project_shell` は保管基盤の**実削除**を呼ぶため
+/// **使わない**（判断 32）。冪等であり、既に取り下げ済みでも `204` を返す。
+pub async fn delete_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Extension(identity): Extension<crate::middleware::RequestIdentity>,
+) -> Result<StatusCode, ApiError> {
+    let current = crate::routes::shared::resolve_project(&state, &project_id)?;
+    let handle = identity
+        .session
+        .identity
+        .as_ref()
+        .map(|i| i.handle.clone())
+        .ok_or_else(|| ApiError::AuthenticationRequired("利用者の情報がありません".into()))?;
+    if !handle.eq_ignore_ascii_case(&current.owner_handle) {
+        return Err(ApiError::PermissionDenied(
+            "プロジェクトを取り下げる権限がありません".into(),
+        ));
+    }
+    // 冪等: 既に取り下げ済みなら何も変えずに 204（版も進めない）。
+    if current.visibility == ProjectVisibility::Archived {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let mut next = current;
+    next.visibility = ProjectVisibility::Archived;
+    next.updated_at = registry::now_unix();
+    next.etag = registry::derive_project_etag(&next);
+    state.projects.update(next);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /search/projects`（検索、公開）。

@@ -5,7 +5,7 @@
 //! 概念は本層に漏らさない。認可は既存の `require_auth` ミドルウェアで認証必須。
 
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
@@ -206,4 +206,116 @@ fn map_port_error(e: crate::ports::PortError) -> ApiError {
         }
         crate::ports::PortError::Unknown => ApiError::Internal("不明なエラー".into()),
     }
+}
+
+// ---------------------------------------------------------------------------
+// GET / PATCH /notifications/settings（契約 `getNotificationSettings`・
+// `updateNotificationSettings`、T2 バッチ C-3）
+// ---------------------------------------------------------------------------
+
+/// 通知設定の 1 組（契約 `NotificationSetting`）。
+#[derive(Debug, Serialize)]
+pub struct NotificationSettingResponse {
+    pub kind: String,
+    pub channel: String,
+    pub enabled: bool,
+}
+
+impl NotificationSettingResponse {
+    fn from_domain(setting: &crate::notifications::NotificationSetting) -> Self {
+        Self {
+            kind: setting.kind.as_str().to_string(),
+            channel: setting.channel.clone(),
+            enabled: setting.enabled,
+        }
+    }
+}
+
+/// `PATCH /notifications/settings` の 1 組（契約 `NotificationSetting`）。
+#[derive(Debug, Deserialize)]
+pub struct NotificationSettingInput {
+    pub kind: String,
+    pub channel: String,
+    pub enabled: bool,
+}
+
+/// `PATCH /notifications/settings` の本体（契約 `settings[]`）。
+#[derive(Debug, Deserialize)]
+pub struct UpdateSettingsBody {
+    pub settings: Vec<NotificationSettingInput>,
+}
+
+/// 設定つきレスポンスを組み立てる（`ETag` と `X-Unread-Count` を付与）。
+fn settings_response(
+    user_id: &str,
+    settings: Vec<crate::notifications::NotificationSetting>,
+    state: &AppState,
+) -> Response {
+    let etag = derive_etag_for_response(&settings);
+    let body = Json(
+        settings
+            .iter()
+            .map(NotificationSettingResponse::from_domain)
+            .collect::<Vec<_>>(),
+    )
+    .into_response();
+    let mut response = body;
+    if let Ok(value) = HeaderValue::from_str(&format!("\"{etag}\"")) {
+        response.headers_mut().insert(header::ETAG, value);
+    }
+    set_unread_header(&mut response, state.notifications.unread_count(user_id));
+    response
+}
+
+/// 応答用の `ETag` を導出する（ストアの値と一致させる）。
+fn derive_etag_for_response(settings: &[crate::notifications::NotificationSetting]) -> String {
+    crate::notifications::settings_etag_of(settings)
+}
+
+/// `GET /notifications/settings`（要認証、契約 `getNotificationSettings`）。
+pub async fn get_settings(
+    State(state): State<AppState>,
+    Extension(identity_ext): Extension<RequestIdentity>,
+) -> Result<Response, ApiError> {
+    let (user_id, _handle) = identity(&identity_ext)?;
+    let settings = state.notifications.list_settings(&user_id);
+    Ok(settings_response(&user_id, settings, &state))
+}
+
+/// `PATCH /notifications/settings`（要認証、契約 `updateNotificationSettings`）。
+///
+/// 送られた組だけを **upsert** し、送られなかった設定は据え置く。
+/// `If-Match` が現在の `ETag` と異なれば `409`。
+pub async fn update_settings(
+    State(state): State<AppState>,
+    Extension(identity_ext): Extension<RequestIdentity>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateSettingsBody>,
+) -> Result<Response, ApiError> {
+    let (user_id, _handle) = identity(&identity_ext)?;
+
+    // 契約の列挙値を手動で検査する（契約の enum に無い値は 400）。
+    let mut changes = Vec::with_capacity(body.settings.len());
+    for item in &body.settings {
+        let kind = parse_kind(&item.kind)?;
+        if !crate::notifications::NOTIFICATION_CHANNELS.contains(&item.channel.as_str()) {
+            return Err(ApiError::ValidationFailed(format!(
+                "channel が不正です: {}",
+                item.channel
+            )));
+        }
+        changes.push((kind, item.channel.clone(), item.enabled));
+    }
+
+    let expected = headers
+        .get(header::IF_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().trim_matches('"').to_string())
+        .filter(|v| !v.is_empty() && v != "*");
+
+    let settings = state
+        .notifications
+        .update_settings(&user_id, &changes, expected.as_deref())
+        .map_err(map_port_error)?;
+    Ok(settings_response(&user_id, settings, &state))
 }

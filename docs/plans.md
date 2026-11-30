@@ -115,7 +115,7 @@
 - [ ] **T2: 未配線 18 操作の分割投入**（仕様: REF:docs/specifications/api.md §5、設計: REF:docs/designs/api.md §5）— T1 完了を受けて着手。18 操作の内訳は**契約に残る 17 操作**と、**契約に無い `GET /projects/{projectId}/releases` 1 操作**（判断 28(a) の再検討トリガー待ち・本タスクでは実装しない）。分割案は §2.1。
   - [x] バッチ 1: `/users/*` 4 操作＋`GET /search/users`（§2.1 の `A`）— 配線・検証済み（判断 30）
   - [x] バッチ 2: チャット 6 操作（`A` の `/users/me` に依存。§2.1 の `B`）— 配線・検証済み（判断 31）
-  - [ ] バッチ 3: `PATCH`/`DELETE /projects/{projectId}`＋`GET|PATCH /notifications/settings`（§2.1 の `C`）
+  - [x] バッチ 3: `PATCH`/`DELETE /projects/{projectId}`＋`GET|PATCH /notifications/settings`（§2.1 の `C`）— 配線・検証済み（判断 32）。可視性ゲートと `X-Unread-Count` を同梱
   - [ ] バッチ 4: `PUT /projects/{projectId}/file`＋`POST /projects/{projectId}/commit`（§2.1 の `D`）
   - [ ] バッチ 5（保留）: `GET /projects/{projectId}/releases`（契約追加が前提。§2.1 の `E`）
 - [x] 性能目標の実測検証（LCP・API p95・検索）とコスト実測（仕様: REF:docs/specifications/m7.md、設計: REF:docs/designs/m7.md）— 実測可能項目の測定と記録は PR #61 で完了。実際のブラウザ/サーバー/本番実測は後続タスク
@@ -130,7 +130,7 @@
 <a id="t2-unwired-ops"></a>
 ### T2: 未配線操作の分割投入（進行中）
 
-契約（`REF:api/openapi.yaml`、61 操作）に対してネイティブサーバーの `build_router`（`REF:server/src/lib.rs`）が配線済みの操作は **55**（バッチ A・B 完了時点）。**未配線は 6 操作**（バッチ C の 4・バッチ D の 2）で、これに**契約に存在しない `GET /projects/{projectId}/releases` 1 件**（判断 28(a)、実装しない）を加えた **7 操作**が T2 の残り。`POST /internal/webhook` は契約外の内部エンドポイント（判断 12）で、この数に含めない。
+契約（`REF:api/openapi.yaml`、61 操作）に対してネイティブサーバーの `build_router`（`REF:server/src/lib.rs`）が配線済みの操作は **59**（バッチ A・B・C 完了時点）。**未配線は 2 操作**（バッチ D の 2）で、これに**契約に存在しない `GET /projects/{projectId}/releases` 1 件**（判断 28(a)、実装しない）を加えた **7 操作**が T2 の残り。`POST /internal/webhook` は契約外の内部エンドポイント（判断 12）で、この数に含めない。
 
 #### 分割方針
 
@@ -152,7 +152,7 @@
 - **永続化はしない**（インメモリ）。参照実装は SQLite だが、ネイティブサーバーは登録簿・通知・リリース・利用者像と同じくインメモリであり、DB 導入時に差し替える方針（判断 2・30）。永続化の要否は別途の判断とする。
 - 契約（`REF:api/openapi.yaml`）と `docs/specifications/` は変更しない。
 
-#### バッチ C（プロジェクト更新・取り下げ・通知設定）の実装方針（実装中）
+#### バッチ C（プロジェクト更新・取り下げ・通知設定）の実装方針（実装済み・判断 32）
 
 契約の残り 4 操作（`PATCH`/`DELETE /projects/{projectId}`、`GET`/`PATCH /notifications/settings`）を配線する。加えて、契約が **2xx 応答 59 件すべて**に要求している `X-Unread-Count` を本バッチで拾い、`DELETE` を成立させるために必要な**読み取り可視性ゲート**も同梱する（判断 32）。
 
