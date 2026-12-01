@@ -115,7 +115,7 @@
 - [ ] **T2: 未配線 18 操作の分割投入**（仕様: REF:docs/specifications/api.md §5、設計: REF:docs/designs/api.md §5）— T1 完了を受けて着手。18 操作の内訳は**契約に残る 17 操作**と、**契約に無い `GET /projects/{projectId}/releases` 1 操作**（判断 28(a) の再検討トリガー待ち・本タスクでは実装しない）。分割案は §2.1。
   - [x] バッチ 1: `/users/*` 4 操作＋`GET /search/users`（§2.1 の `A`）— 配線・検証済み（判断 30）
   - [x] バッチ 2: チャット 6 操作（`A` の `/users/me` に依存。§2.1 の `B`）— 配線・検証済み（判断 31）
-  - [ ] バッチ 3: `PATCH`/`DELETE /projects/{projectId}`＋`GET|PATCH /notifications/settings`（§2.1 の `C`）
+  - [x] バッチ 3: `PATCH`/`DELETE /projects/{projectId}`＋`GET|PATCH /notifications/settings`（§2.1 の `C`）— 配線・検証済み（判断 32）。可視性ゲートと `X-Unread-Count` を同梱
   - [ ] バッチ 4: `PUT /projects/{projectId}/file`＋`POST /projects/{projectId}/commit`（§2.1 の `D`）
   - [ ] バッチ 5（保留）: `GET /projects/{projectId}/releases`（契約追加が前提。§2.1 の `E`）
 - [x] 性能目標の実測検証（LCP・API p95・検索）とコスト実測（仕様: REF:docs/specifications/m7.md、設計: REF:docs/designs/m7.md）— 実測可能項目の測定と記録は PR #61 で完了。実際のブラウザ/サーバー/本番実測は後続タスク
@@ -130,7 +130,7 @@
 <a id="t2-unwired-ops"></a>
 ### T2: 未配線操作の分割投入（進行中）
 
-契約（`REF:api/openapi.yaml`、61 操作）に対してネイティブサーバーの `build_router`（`REF:server/src/lib.rs`）が配線済みの操作は **55**（バッチ A・B 完了時点）。**未配線は 6 操作**（バッチ C の 4・バッチ D の 2）で、これに**契約に存在しない `GET /projects/{projectId}/releases` 1 件**（判断 28(a)、実装しない）を加えた **7 操作**が T2 の残り。`POST /internal/webhook` は契約外の内部エンドポイント（判断 12）で、この数に含めない。
+契約（`REF:api/openapi.yaml`、61 操作）に対してネイティブサーバーの `build_router`（`REF:server/src/lib.rs`）が配線済みの操作は **59**（バッチ A・B・C 完了時点）。**未配線は 2 操作**（バッチ D の 2）で、これに**契約に存在しない `GET /projects/{projectId}/releases` 1 件**（判断 28(a)、実装しない）を加えた **7 操作**が T2 の残り。`POST /internal/webhook` は契約外の内部エンドポイント（判断 12）で、この数に含めない。
 
 #### 分割方針
 
@@ -150,6 +150,18 @@
 
 - **意味論は参照実装に合わせる**（独自仕様を発明しない）: 論理削除の本文置換、`mentions` の抽出規則、`etag`（本文・編集日時・作成日時・削除状態から導出）による `If-Match` 照合、`unreadCount` は「自分以外の未削除メッセージのうち既読位置より後の件数」。
 - **永続化はしない**（インメモリ）。参照実装は SQLite だが、ネイティブサーバーは登録簿・通知・リリース・利用者像と同じくインメモリであり、DB 導入時に差し替える方針（判断 2・30）。永続化の要否は別途の判断とする。
+- 契約（`REF:api/openapi.yaml`）と `docs/specifications/` は変更しない。
+
+#### バッチ C（プロジェクト更新・取り下げ・通知設定）の実装方針（実装済み・判断 32）
+
+契約の残り 4 操作（`PATCH`/`DELETE /projects/{projectId}`、`GET`/`PATCH /notifications/settings`）を配線する。加えて、契約が **2xx 応答 59 件すべて**に要求している `X-Unread-Count` を本バッチで拾い、`DELETE` を成立させるために必要な**読み取り可視性ゲート**も同梱する（判断 32）。
+
+- **C-5（可視性ゲート）を先に入れる**。`tree`／`file`／`reading`／`setup` は `resolve_shell`／`resolve_project` で存在しか見ておらず `visibility` を参照していなかったため、**非公開プロジェクトの本文も projectId を知っていれば匿名で取得できた**。`DELETE` の意味は仕様 §5.3「公開の取り下げ」であり、これが無いと「取り下げたのに読める」機能になる。判定は `REF:server/src/routes/chat.rs` の `ensure_project_visible` を `REF:server/src/routes/shared.rs` へ移し、チャットと読み取り 4 経路で共用する（重複実装を作らない）。
+- **C-1 `etag` は hub 導出値へ統一する**。従来は作成時に保管基盤の ETag をコピーしていたため、タイトルだけ更新しても版が進まず `If-Match` が常に成功していた。内容（ID・タイトル・説明・タグ・公開範囲・ライセンス・派生方針・作成/更新時刻）から **FNV-1a 64bit** で導出する（判断 30(c)・31(e) と同じ方針）。`GET /projects/{projectId}` の `etag` の**値が変わる**（型・用途は不変）。保管基盤の ETag は `tree`／`file` のコンテンツ版として残る。
+- **C-2 `DELETE` は保管基盤を消さない**。`ProjectStoragePort::delete_project_shell` は `DELETE /repos/{full_name}` を呼ぶ**実削除**であり、仕様 §5.3 の「GitHub リポジトリは削除しない」に反する。したがって `DELETE /projects/{projectId}` は登録簿の `visibility` を `archived` にするだけとし、**`delete_project_shell` は呼ばない**（ポートは残るが呼び出し元を作らない）。
+- **C-3 通知設定は 27 件を既定値で返す**（9 kind × 3 channel）。既定は `in_app` のみ `true`、`email`／`web_push` は `false`（配信自体が `in_app` のみのため）。`PATCH` は**送られた組だけを upsert** し、送られなかった設定は据え置く。設定全体の `ETag` による `If-Match` 照合（不一致 409）。`NotificationStore::emit` の**先頭 1 か所**で `in_app` の `enabled` を見てスキップし、設定が実際に効くようにする。
+- **C-4 `X-Unread-Count` はミドルウェア 1 か所**で付与する（認証済み・2xx のみ）。個別ハンドラで足すと「59 件中 6 件だけ一致」という中途半端な状態が残るため。**`RateLimit-*` は作らない**（レートリミット機構そのものが未実装で、値を返すと嘘になる。T3 へ送る）。**`Idempotency-Key` も本バッチでは見送る**（対象は `POST` 12 操作で、バッチ C の 4 操作はいずれも対象外。横断実装は独立バッチが妥当）。
+- **UI は作らない**（`notifications/settings` を呼ぶ画面は存在せず、契約も UI を要求しない）。フロントエンドは変更しない。
 - 契約（`REF:api/openapi.yaml`）と `docs/specifications/` は変更しない。
 
 #### 進め方の制約
@@ -192,7 +204,7 @@
 <a id="persistence"></a>
 ### 利用者像とチャットの永続化（方針提案・T2 バッチ B 時点で未実装）
 
-利用者像（`REF:server/src/users.rs`、判断 30）とチャット（`REF:server/src/chat.rs`、判断 31）は、登録簿・通知・リリースと同じく**インメモリ**で持っている。したがって**プロセスの再起動でプロフィールの変更・ルーム・メッセージ・既読位置がすべて消える**。読者は読めるが、投稿物は残らない。この状態は「フロントエンドが既に呼んでいる 6 操作が本番で動く」という T2 の目的は満たすが、**利用者が書いたものを失う**ため、公開運用の前提としては不足している。方針を以下に整理し、実装は別タスク（T3 相当）に送る。
+利用者像（`REF:server/src/users.rs`、判断 30）・チャット（`REF:server/src/chat.rs`、判断 31）・**通知設定**（判断 32、`NotificationStore` 内）は、登録簿・通知・リリースと同じく**インメモリ**で持っている。したがって**プロセスの再起動でプロフィールの変更・ルーム・メッセージ・既読位置・通知設定がすべて消える**。読者は読めるが、投稿物は残らない。この状態は「フロントエンドが既に呼んでいる 6 操作が本番で動く」という T2 の目的は満たすが、**利用者が書いたものを失う**ため、公開運用の前提としては不足している。方針を以下に整理し、実装は別タスク（T3 相当）に送る。
 
 **T2 の範囲で実装しない理由**: 永続化は 1 機能の追加ではなく、ストア層の差し替え（`UserPort`／`ChatPort` の実装追加）、スキーマのマイグレーション、複数インスタンス時の整合（既読位置の更新競合）、バックアップ・保持ポリシーまで含む横断的な変更になる。加えて設計 §6.1 の DB スキーマ（`chat_channels`・`chat_messages`・`chat_room_reads`・`users`）と、参照実装の SQLite スキーマ（`REF:web/server/chat-port.mjs`）の突き合わせという設計判断を伴うため、1 PR のバッチに混ぜない。
 

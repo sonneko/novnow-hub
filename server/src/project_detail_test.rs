@@ -135,17 +135,56 @@ async fn detail_hides_archived_project() {
 }
 
 #[tokio::test]
-async fn detail_rejects_unwired_methods() {
-    // 契約は `patch`/`delete` も定義するが、本タスクでは `get` のみを配線する。
-    // 未配線のメソッドは 405（匿名なので認証ゲートにも掛からない）。
+async fn detail_rejects_unsupported_methods() {
+    // 契約は `get`/`patch`/`delete` のみを定義する。
+    //
+    // `patch`/`delete` は T2 バッチ C で配線済みで、未認証は認証ゲートで 401。
+    // 契約に無い `put` も、同じパスの書き込み用サブルーターに載っているため
+    // **認証ゲートが先に効いて 401** になる（405 より手前で弾かれる）。契約に
+    // 無いメソッドが「未認証には存在も漏らさない」結果になるので、これは
+    // 意図した挙動として固定する。認証済みなら 405 になることも併せて確認する。
     let state = test_state();
     register_test_project(&state, "prj_m", "octo/demo");
-    let resp = test_router(state)
+
+    for method in [
+        axum::http::Method::PATCH,
+        axum::http::Method::DELETE,
+        axum::http::Method::PUT,
+    ] {
+        let resp = test_router(state.clone())
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(method.clone())
+                    .uri("/api/v1/projects/prj_m")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "method={method}");
+    }
+
+    // 認証済みなら、契約に無い `put` は 405。
+    let token = state
+        .sessions
+        .create_with_identity(
+            "u-octo",
+            Some(crate::ports::Identity {
+                id: "u-octo".into(),
+                handle: "octo".into(),
+                display_name: "octo".into(),
+                avatar_url: None,
+            }),
+        )
+        .session_id;
+    let resp = test_router(state.clone())
         .oneshot(
             axum::http::Request::builder()
-                .method(axum::http::Method::PATCH)
+                .method(axum::http::Method::PUT)
                 .uri("/api/v1/projects/prj_m")
                 .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
                 .body(axum::body::Body::from("{}"))
                 .unwrap(),
         )

@@ -29,7 +29,7 @@ use crate::app_state::AppState;
 use crate::error::ApiError;
 use crate::registry::{slugify, ProjectRecord};
 
-use super::shared::{iso8601_date, resolve_project};
+use super::shared::{ensure_project_visible, iso8601_date, optional_handle, resolve_project};
 
 /// セットアップ URL のクエリ（契約 `u`。必須・uri・最大 2048 文字）。
 #[derive(Debug, Deserialize)]
@@ -94,8 +94,12 @@ impl SetupInfoResponse {
 pub async fn get_setup(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<SetupInfoResponse>, ApiError> {
     let record = resolve_project(&state, &project_id)?;
+    // 非公開・取り下げ済みは所有者にだけ見せる（判断 32）。
+    let reader = optional_handle(&state, &headers);
+    ensure_project_visible(&record, reader.as_deref(), &project_id)?;
     Ok(Json(SetupInfoResponse::from_record(&record, &state.config)))
 }
 
@@ -108,6 +112,7 @@ pub async fn get_setup(
 pub async fn resolve(
     State(state): State<AppState>,
     params: Result<Query<ResolveParams>, QueryRejection>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<SetupInfoResponse>, ApiError> {
     // `u` が欠落している場合は 400（契約の必須クエリ）。
     let Query(params) = params
@@ -129,6 +134,9 @@ pub async fn resolve(
         ))
     })?;
     let record = resolve_project(&state, &project_id)?;
+    // 非公開・取り下げ済みは所有者にだけ見せる（判断 32）。
+    let reader = optional_handle(&state, &headers);
+    ensure_project_visible(&record, reader.as_deref(), &project_id)?;
     Ok(Json(SetupInfoResponse::from_record(&record, &state.config)))
 }
 

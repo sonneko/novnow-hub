@@ -131,9 +131,9 @@ slug 生成はタイトルを NFKC 正規化→小文字化→連続記号の圧
 
 ### 5.3 プロジェクト（projects）
 
-状態: 実装中（一覧 `GET /projects`・作成 `POST /projects`・詳細 `GET /projects/{projectId}`・`GET /search/projects`・リリース作成 `POST /projects/{projectId}/releases` は実装済み。更新 `PATCH`・取り下げ `DELETE` は未配線（T2 のバッチ 3）。REF:server/src/routes/projects.rs, REF:server/src/routes/releases.rs, REF:server/src/releases.rs, REF:server/src/registry.rs, REF:server/src/project_index.rs, REF:api/openapi.yaml）
+状態: 実装完了（一覧 `GET /projects`・作成 `POST /projects`・詳細 `GET /projects/{projectId}`・更新 `PATCH`・取り下げ `DELETE`・`GET /search/projects`・リリース作成 `POST /projects/{projectId}/releases` を配線。REF:server/src/routes/projects.rs, REF:server/src/routes/releases.rs, REF:server/src/releases.rs, REF:server/src/registry.rs, REF:server/src/project_index.rs, REF:api/openapi.yaml）
 
-作成系は zip 取込（`multipart/form-data`、上限 50MB）と `archive_url` 指定（`{"source":{"kind":"archive_url","url":"…"}}`、hub がその URL から zip を取得）の 2 経路とする。外部ソースの指定に保管基盤の種別を含めないことで、契約から GitHub の語彙を排除する。取込時は展開→検証→保管単位作成→原子コミット→DB 登録の順で、途中失敗は作成済み保管単位の削除補償を行う。`GET /projects` は表示順 `updated_at DESC, id DESC` でカーソルページネーション。`DELETE /projects/{id}` は hub 側の `visibility='archived'` への論理削除で、GitHub のリポジトリは消さない。
+作成系は zip 取込（`multipart/form-data`、上限 50MB）と `archive_url` 指定（`{"source":{"kind":"archive_url","url":"…"}}`、hub がその URL から zip を取得）の 2 経路とする。外部ソースの指定に保管基盤の種別を含めないことで、契約から GitHub の語彙を排除する。取込時は展開→検証→保管単位作成→原子コミット→DB 登録の順で、途中失敗は作成済み保管単位の削除補償を行う。`GET /projects` は表示順 `updated_at DESC, id DESC` でカーソルページネーション。`DELETE /projects/{id}` は hub 側の `visibility='archived'` への論理削除で、GitHub のリポジトリは消さない。**実装**（T2 バッチ C）: `PATCH` は所有者のみ（非所有者 403・未登録 404・未認証 401）で、すべて任意項目の部分更新とする（省略＝据え置き、`tags: []`＝全消し、空文字の `description` は「未設定」へ正規化）。`If-Match` は引用符を外して現在の `etag` と照合し、不一致は `409`。**`etag` はメタの内容（ID・タイトル・説明・タグ・所有者・ライセンス・派生方針・公開範囲・作成/更新時刻）から導出した FNV-1a 64bit の 16 進に統一した**。従来は作成時に保管基盤の ETag をコピーしていたため、タイトルだけ更新しても版が進まず `If-Match` が常に成功していた。保管基盤の ETag はコンテンツ（`tree`／`file`）の版として残る。`DELETE` は `visibility` を `archived` にするだけで、**冪等**（2 回目も 204 で版も進めない）。`ProjectStoragePort::delete_project_shell` は `DELETE /repos/{full_name}` を呼ぶ**実削除**であり仕様 §5.3 に反するため、**実装済みだが呼び出さない**（判断 32）。取り下げ後は匿名の `GET`・`tree`・`file`・`reading`・`setup` が `404` になり、所有者だけが内容を確認できる。
 
 ### 5.4 ファイル内容（contents）
 
@@ -167,7 +167,7 @@ IssuePort 越しに GitHub Issues を操作する。hub 側は一覧の投影（
 
 **実装**（T2 バッチ B）: 6 操作（ルーム一覧・ルーム作成・メッセージ一覧・投稿・編集・削除）を `ChatPort` 越しに配線した。読み取り 2 操作は匿名可（認証ヘッダがあれば閲覧者として未読件数を算出し、無効でも 401 にせず匿名扱い）、書き込み 4 操作は `require_auth` を通す。ルーム作成はプロジェクト所有者のみ、非公開プロジェクトのチャットは所有者にだけ見せ、匿名・非所有者には `404` で秘匿する（作成と読み取りの可否判定を共通化）。**永続化は未実装**であり、`ChatStore` はプロセス内メモリに保持する（再起動で消える。判断 31）。ページングは新しい方から `limit` 件を取ってページ内は古い順に返し、カーソルは `created_at:messageId`、`nextCursor` はさらに古いメッセージがある時のみ非 null。既読位置は**先頭ページ（カーソル無し）を読んだ時だけ**前進させ、投稿では前進させない（未読は「自分以外・未削除・既読位置より後」）。版識別子は本文・編集日時・作成日時・削除状態の FNV-1a 64bit 16 進（参照実装は SHA-256/base64url。同時更新検出のみに使うため強度は問わない）。削除は冪等で、2 回目は本文も版も変えない。メンションは登録済み利用者へ `NotificationKind::Mention` を発行する（自分自身へのメンションは送らない）。
 
-既知の未実装: 契約が 4 経路すべてに定義する `X-Unread-Count` レスポンスヘッダ、および `POST` 2 本の `Idempotency-Key`。未読件数は本文の `unreadCount` のみで返しており、参照実装 `REF:web/server/chat-api.mjs` も同ヘッダを実装せず `REF:web/src/components/pages/ChatPage.svelte` も本文だけを読むため、UI 互換性への影響はない（判断 31）。
+`X-Unread-Count` は契約が 2xx 応答 59 件すべてに要求するため、ルーター全体のミドルウェア 1 か所で一律付与する（認証済み・2xx のみ。匿名には付与しない。判断 32）。**既知の未実装**: `POST` 2 本の `Idempotency-Key` は未実装（対象は `POST` 12 操作で、横断実装は独立バッチが妥当。判断 32 の残差一覧）。
 
 ### 5.9 検索（search）
 
@@ -177,9 +177,9 @@ IssuePort 越しに GitHub Issues を操作する。hub 側は一覧の投影（
 
 ### 5.10 通知（notifications）
 
-状態: 実装中（`GET /notifications`・`POST /notifications/read` は実装済み。`GET`/`PATCH /notifications/settings` は未配線。REF:server/src/routes/notifications.rs, REF:server/src/notifications.rs, REF:web/src/components/pages/NotificationsPage.svelte, REF:api/openapi.yaml）
+状態: 実装完了（`GET /notifications`・`POST /notifications/read`・`GET`/`PATCH /notifications/settings` を配線。REF:server/src/routes/notifications.rs, REF:server/src/notifications.rs, REF:web/src/components/pages/NotificationsPage.svelte, REF:api/openapi.yaml）
 
-通知は `notifications` テーブルに永続化し、`X-Unread-Count` ヘッダをレスポンスに常時付与する。`POST /notifications/read` は `{"ids": [...]}` または `{"all": true}` を受ける。種別ごとのチャネル設定は `notification_settings`（user_id／kind／channel／enabled）で管理する。配信ワーカー（ファンアウト）はプロセス内または cron でよく、外部 MQ は導入しない（コスト制約）。
+通知は `notifications` テーブルに永続化し、`X-Unread-Count` ヘッダをレスポンスに常時付与する。`POST /notifications/read` は `{"ids": [...]}` または `{"all": true}` を受ける。種別ごとのチャネル設定は `notification_settings`（user_id／kind／channel／enabled）で管理する。**実装**（T2 バッチ C）: `GET /notifications/settings` は **9 kind × 3 channel = 27 組すべて**を返す。保存されていない組は既定値（**`in_app` のみ有効**、`email`／`web_push` は無効）で補う。保存済みだけを返すとクライアントが既定値を推測する必要が生じるため全件返す。`PATCH` は**送られた組だけを upsert** し、送られなかった設定は据え置く。両応答に設定全体の `ETag` を付与し、`PATCH` の `If-Match` が現在値と異なれば `409`。契約の enum に無い `kind`／`channel` は `400`。設定は**実際に効く**: `NotificationStore::emit` の先頭 1 か所で `in_app` の `enabled` を見てスキップするため、`in_app=false` の種別は通知が作られない（呼び出し元は変更しない）。通知設定は他の hub 管理ストアと同じく**インメモリ**であり、再起動で消える（`REF:docs/plans.md#persistence`）。配信ワーカー（ファンアウト）はプロセス内または cron でよく、外部 MQ は導入しない（コスト制約）。
 
 ### 5.11 novnow 特化機能（novnow）
 

@@ -27,7 +27,9 @@ use crate::app_state::AppState;
 use crate::error::ApiError;
 use crate::ports::{ContentPort, FileEncoding, TreeEntryKind};
 
-use super::shared::{map_port_error, resolve_shell};
+use super::shared::{
+    ensure_project_visible, map_port_error, optional_handle, resolve_project, resolve_shell,
+};
 
 /// ファイル取得のクエリ（契約 `path`。必須・最大 1024 文字）。
 #[derive(Debug, Deserialize)]
@@ -78,7 +80,12 @@ pub struct FileContentResponse {
 pub async fn get_tree(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<TreeResponse>, ApiError> {
+    // 非公開・取り下げ済みは所有者にだけ見せる（判断 32）。
+    let record = resolve_project(&state, &project_id)?;
+    let reader = optional_handle(&state, &headers);
+    ensure_project_visible(&record, reader.as_deref(), &project_id)?;
     let shell_id = resolve_shell(&state, &project_id)?;
     let entries = state
         .github_adapter
@@ -116,7 +123,12 @@ pub async fn get_file(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
     params: Result<Query<FileParams>, QueryRejection>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<FileContentResponse>, ApiError> {
+    // 非公開・取り下げ済みは所有者にだけ見せる（判断 32）。
+    let record = resolve_project(&state, &project_id)?;
+    let reader = optional_handle(&state, &headers);
+    ensure_project_visible(&record, reader.as_deref(), &project_id)?;
     let Query(params) =
         params.map_err(|e| ApiError::ValidationFailed(format!("path が不正です: {e}")))?;
     let path = params.path.trim().to_string();

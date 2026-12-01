@@ -79,6 +79,18 @@ impl ProjectRegistry {
             .cloned()
     }
 
+    /// プロジェクトのメタを更新する（存在しなければ `None`）。
+    ///
+    /// `PATCH /projects/{projectId}` と `DELETE /projects/{projectId}` から使う。
+    /// **版識別子（`etag`）は呼び出し側で更新してから渡す**（本メソッドは
+    /// 保存のみを担い、導出規則を持たない）。
+    pub fn update(&self, record: ProjectRecord) -> Option<ProjectRecord> {
+        let mut records = self.records.write().unwrap();
+        let entry = records.get_mut(&record.project_id)?;
+        *entry = record.clone();
+        Some(record)
+    }
+
     /// 登録簿の全件をスナップショットとして返す（軽量インデックス用）。
     ///
     /// インメモリ登録簿のため、一覧・検索は本コレクションを走査して実現する。
@@ -90,6 +102,40 @@ impl ProjectRegistry {
 
 /// 共有ハンドル。
 pub type SharedProjectRegistry = Arc<ProjectRegistry>;
+
+/// プロジェクトメタの内容から版識別子（`etag`）を導出する。
+///
+/// 用途は `PATCH`／`DELETE` の `If-Match` による同時更新の検出のみで、
+/// 暗号学的強度は要さないため **FNV-1a 64bit** の 16 進表記とする
+/// （判断 30(c)・31(e)・32。依存追加を避ける）。
+///
+/// 従来は作成時に保管基盤の ETag をコピーしていたため、タイトルだけ更新しても
+/// 版が進まず `If-Match` が常に成功していた。本関数の導入で hub 管理の版に
+/// 統一する。保管基盤の ETag はコンテンツ（`tree`／`file`）の版として残る。
+pub fn derive_project_etag(record: &ProjectRecord) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    feed(record.project_id.as_bytes());
+    feed(record.title.as_bytes());
+    feed(record.description.as_deref().unwrap_or("").as_bytes());
+    for tag in &record.tags {
+        feed(tag.as_bytes());
+        feed(&[0u8]);
+    }
+    feed(record.owner_handle.as_bytes());
+    feed(record.license.as_bytes());
+    feed(record.derivative_policy.as_bytes());
+    feed(visibility_str(record.visibility).as_bytes());
+    feed(&record.created_at.to_le_bytes());
+    // 更新時刻だけが変わった場合も版を進める（並び順・キャッシュの更新）。
+    feed(&record.updated_at.to_le_bytes());
+    format!("{hash:016x}")
+}
 
 /// 現在の UNIX 秒を返す。
 pub fn now_unix() -> i64 {

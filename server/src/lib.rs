@@ -145,6 +145,22 @@ pub fn build_router(state: AppState) -> Router {
             "/projects/{projectId}",
             get(routes::projects::get_project),
         )
+        // プロジェクトの更新・取り下げ（所有者のみ、契約 `updateProject`・`deleteProject`）。
+        //
+        // 認証必須のため `require_auth` の配下に置く。所有者の判定はハンドラで行い、
+        // 所有者以外は 403 を返す（仕様 §5.3）。
+        .merge(
+            Router::new()
+                .route(
+                    "/projects/{projectId}",
+                    axum::routing::patch(routes::projects::update_project)
+                        .delete(routes::projects::delete_project),
+                )
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    middleware::require_auth,
+                )),
+        )
         // 公開フロー（POST /projects は require_auth 経由）
         .merge(
             Router::new().route(
@@ -274,6 +290,12 @@ pub fn build_router(state: AppState) -> Router {
                     "/notifications/read",
                     post(routes::notifications::mark_notifications_read),
                 )
+                // 通知設定（契約 `getNotificationSettings`・`updateNotificationSettings`）。
+                .route(
+                    "/notifications/settings",
+                    get(routes::notifications::get_settings)
+                        .patch(routes::notifications::update_settings),
+                )
                 .route_layer(axum::middleware::from_fn_with_state(
                     state.clone(),
                     middleware::require_auth,
@@ -390,6 +412,13 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/api/v1", api_v1)
         // Webhook 受信（サーバー内部の受信口。API 契約には追加しない）。
         .route("/internal/webhook", post(routes::webhook::receive))
+        // `X-Unread-Count`（契約は 2xx 応答 59 件すべてに要求）。
+        //
+        // ハンドラごとに足すと漏れるため、ルーター全体に 1 回だけ掛ける（判断 32）。
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::unread_count_header,
+        ))
         .with_state(state)
 }
 
@@ -479,6 +508,12 @@ pub(crate) mod test_support;
 mod users_routes_test;
 #[cfg(test)]
 mod chat_routes_test;
+#[cfg(test)]
+mod projects_update_test;
+#[cfg(test)]
+mod notification_settings_test;
+#[cfg(test)]
+mod unread_header_test;
 
 #[cfg(test)]
 mod reader_routes_test;

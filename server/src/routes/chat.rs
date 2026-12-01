@@ -27,7 +27,9 @@ use crate::error::ApiError;
 use crate::middleware::RequestIdentity;
 use crate::ports::{ChatChannel, ChatMessage, ChatPort, PortError};
 use crate::registry::now_unix;
-use crate::routes::shared::{iso8601, map_port_error, resolve_project};
+use crate::routes::shared::{
+    ensure_project_visible, iso8601, map_port_error, optional_handle, resolve_project,
+};
 
 use axum::extract::Extension;
 
@@ -98,19 +100,6 @@ fn to_message_response(message: &ChatMessage) -> ChatMessageResponse {
 
 /// 任意認証: `Authorization: Bearer` があれば検証してハンドルを返す。
 ///
-/// 契約の読み取り系は `security: []`（匿名可）だが、`unreadCount` を出すには
-/// 閲覧者を知る必要がある。**認証ヘッダが無ければ匿名として扱い**（401 にしない）、
-/// 無効なトークンが付いていた場合も匿名として扱う（参照実装の `resolveActor` と同じ）。
-fn optional_handle(state: &AppState, headers: &HeaderMap) -> Option<String> {
-    let token = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .filter(|t| !t.is_empty())?;
-    let session = state.sessions.verify_access(token)?;
-    session.identity.map(|identity| identity.handle)
-}
-
 /// 認証必須ハンドラ用に、セッションからハンドルを取り出す。
 fn required_handle(identity: &RequestIdentity) -> Result<String, ApiError> {
     identity
@@ -145,32 +134,6 @@ fn map_chat_error(e: PortError) -> ApiError {
         }
         other => map_port_error(other),
     }
-}
-
-/// 非公開・取り下げ済みプロジェクトのチャットは**所有者にだけ**見せる。
-///
-/// 匿名・非所有者には存在を秘匿して `404` を返す（公開読み取り系と同じ扱い。
-/// `REF:docs/handoff.md` §4 判断 29(b)）。所有者の判定はハンドルの大小同一視。
-/// 実機検証で「所有者が自分の非公開プロジェクトにルームを作れるのに、直後の
-/// 一覧・投稿が 404 になる」不整合が見つかったため、作成（所有者限定）と
-/// 読み取り・投稿の可否判定をこの 1 か所に揃えた。
-fn ensure_project_visible(
-    record: &crate::registry::ProjectRecord,
-    reader: Option<&str>,
-    project_id: &str,
-) -> Result<(), ApiError> {
-    if record.visibility == crate::ports::ProjectVisibility::Public {
-        return Ok(());
-    }
-    let is_owner = reader
-        .map(|handle| handle.to_lowercase() == record.owner_handle.to_lowercase())
-        .unwrap_or(false);
-    if is_owner {
-        return Ok(());
-    }
-    Err(ApiError::NotFound(format!(
-        "プロジェクトが見つかりません: {project_id}"
-    )))
 }
 
 // ---------------------------------------------------------------------------

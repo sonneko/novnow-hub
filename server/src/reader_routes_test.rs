@@ -107,6 +107,98 @@ async fn get_json(router: Router, path: &str) -> (StatusCode, serde_json::Value)
 }
 
 // ---------------------------------------------------------------------------
+// 読み取り可視性ゲート（判断 32）
+// ---------------------------------------------------------------------------
+
+/// 登録済みプロジェクトの公開範囲を差し替える。
+fn set_visibility(state: &AppState, project_id: &str, visibility: crate::ports::ProjectVisibility) {
+    let mut record = state.projects.get(project_id).expect("登録済み");
+    record.owner_handle = "octo".to_string();
+    record.visibility = visibility;
+    state.projects.register(record);
+}
+
+/// 可視性ゲートの対象 4 経路（すべて `security: []` の読み取り）。
+const GATED_PATHS: &[&str] = &[
+    "/api/v1/projects/prj_v/tree",
+    "/api/v1/projects/prj_v/file?path=project.toml",
+    "/api/v1/projects/prj_v/reading",
+    "/api/v1/projects/prj_v/setup",
+];
+
+async fn status_for(router: Router, path: &str, token: Option<&str>) -> StatusCode {
+    router
+        .oneshot(json_request(Method::GET, path, None, token))
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn private_project_reads_are_hidden_from_anonymous() {
+    let (state, _router) = setup("prj_v", sample_files()).await;
+    set_visibility(&state, "prj_v", crate::ports::ProjectVisibility::Private);
+    for path in GATED_PATHS {
+        // 匿名は存在を秘匿して 404。
+        let status = status_for(test_router(state.clone()), path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "匿名 path={path}");
+        // 非所有者（別ハンドル）も 404。
+        let other = session_for(&state, "u-other", "sora");
+        let status = status_for(test_router(state.clone()), path, Some(&other)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "非所有者 path={path}");
+    }
+}
+
+#[tokio::test]
+async fn private_project_reads_are_visible_to_owner() {
+    let (state, _router) = setup("prj_v", sample_files()).await;
+    set_visibility(&state, "prj_v", crate::ports::ProjectVisibility::Private);
+    let owner = session_for(&state, "u-octo", "octo");
+    for path in GATED_PATHS {
+        let status = status_for(test_router(state.clone()), path, Some(&owner)).await;
+        assert_eq!(status, StatusCode::OK, "所有者 path={path}");
+    }
+}
+
+#[tokio::test]
+async fn archived_project_reads_are_hidden_from_anonymous() {
+    let (state, _router) = setup("prj_v", sample_files()).await;
+    set_visibility(&state, "prj_v", crate::ports::ProjectVisibility::Archived);
+    for path in GATED_PATHS {
+        let status = status_for(test_router(state.clone()), path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "取り下げ後 path={path}");
+    }
+    // 取り下げても所有者は内容を確認できる（復帰の判断材料）。
+    let owner = session_for(&state, "u-octo", "octo");
+    let status = status_for(test_router(state.clone()), GATED_PATHS[0], Some(&owner)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn public_project_reads_stay_anonymous_with_invalid_token() {
+    // 無効なトークンは匿名として扱い、読めることを壊さない。
+    let (state, _router) = setup("prj_v", sample_files()).await;
+    set_visibility(&state, "prj_v", crate::ports::ProjectVisibility::Public);
+    for path in GATED_PATHS {
+        let status = status_for(test_router(state.clone()), path, Some("bogus-token")).await;
+        assert_eq!(status, StatusCode::OK, "公開 path={path}");
+    }
+}
+
+#[tokio::test]
+async fn setup_resolve_is_gated_too() {
+    // `/setup/resolve` も同じプロジェクトを返すため、同じ扱いにする。
+    let (state, _router) = setup("prj_v", sample_files()).await;
+    set_visibility(&state, "prj_v", crate::ports::ProjectVisibility::Private);
+    let path = "/api/v1/setup/resolve?u=http%3A%2F%2Flocalhost%2Fprojects%2Fprj_v%2Fsetup";
+    let status = status_for(test_router(state.clone()), path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let owner = session_for(&state, "u-octo", "octo");
+    let status = status_for(test_router(state.clone()), path, Some(&owner)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+// ---------------------------------------------------------------------------
 // GET /projects/{projectId}/tree
 // ---------------------------------------------------------------------------
 
